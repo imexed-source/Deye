@@ -1,35 +1,59 @@
 name: deye-data
+# GitHub runs "schedule" jobs rarely and skips many of them, so one job works for almost an hour
+# and fetches the data itself every 2 minutes. The next job starts hourly (cron), and also by itself
+# when this one ends.
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: deye-data
   cancel-in-progress: true
 jobs:
   fetch:
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - name: Get previous data
         run: git fetch -q --depth 1 origin data && git show FETCH_HEAD:data.json > prev.json || true
-      - name: Fetch Deye data
+      - name: Fetch and publish data.json every 2 minutes
         env:
           DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}
           DEYE_APP_SECRET: ${{ secrets.DEYE_APP_SECRET }}
           DEYE_EMAIL: ${{ secrets.DEYE_EMAIL }}
           DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
-        run: python3 fetch_deye.py
-      - name: Publish data.json to the data branch
         run: |
-          mkdir out
-          cp data.json out/
-          cd out
-          git init -q -b data
-          git config user.name "deye-bot"
-          git config user.email "deye-bot@users.noreply.github.com"
-          git add data.json
-          git commit -q -m "update"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" data
+          ok=0
+          end=$((SECONDS + 3300))
+          while true; do
+            started=$SECONDS
+            if python3 fetch_deye.py; then
+              rm -rf out && mkdir out
+              cp data.json out/
+              cp data.json prev.json
+              (
+                cd out
+                git init -q -b data
+                git config user.name "deye-bot"
+                git config user.email "deye-bot@users.noreply.github.com"
+                git add data.json
+                git commit -q -m "update"
+                git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" data
+              ) && ok=$((ok + 1)) || echo "push failed"
+            else
+              echo "fetch failed"
+            fi
+            [ $SECONDS -ge $end ] && break
+            spent=$((SECONDS - started))
+            [ $spent -lt 120 ] && sleep $((120 - spent))
+          done
+          [ $ok -gt 0 ]
+      - name: Start the next job
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deye.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
