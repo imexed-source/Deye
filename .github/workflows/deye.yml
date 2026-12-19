@@ -15,10 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch Deye data
         env:
-          SOLARMAN_APP_ID: ${{ secrets.SOLARMAN_APP_ID }}
-          SOLARMAN_APP_SECRET: ${{ secrets.SOLARMAN_APP_SECRET }}
-          SOLARMAN_EMAIL: ${{ secrets.SOLARMAN_EMAIL }}
-          SOLARMAN_PASSWORD: ${{ secrets.SOLARMAN_PASSWORD }}
+          DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}
+          DEYE_APP_SECRET: ${{ secrets.DEYE_APP_SECRET }}
+          DEYE_EMAIL: ${{ secrets.DEYE_EMAIL }}
+          DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
         run: python3 fetch_deye.py
       - name: Publish data.json to the data branch
         run: |

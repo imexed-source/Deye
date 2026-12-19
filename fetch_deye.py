@@ -1,25 +1,24 @@
 import hashlib, json, os, time, urllib.parse, urllib.request
-from datetime import datetime, timedelta, timezone
 
-BASE = os.environ.get("SOLARMAN_BASE", "https://globalapi.solarmanpv.com")
-APP_ID = os.environ["SOLARMAN_APP_ID"]
-APP_SECRET = os.environ["SOLARMAN_APP_SECRET"]
-EMAIL = os.environ["SOLARMAN_EMAIL"]
-PASSWORD = os.environ["SOLARMAN_PASSWORD"]
-STATION_ID = os.environ.get("SOLARMAN_STATION_ID", "").strip()
-TZ = timezone(timedelta(hours=2))
+BASE = os.environ.get("DEYE_BASE", "https://eu1-developer.deyecloud.com/v1.0")
+APP_ID = os.environ["DEYE_APP_ID"]
+APP_SECRET = os.environ["DEYE_APP_SECRET"]
+EMAIL = os.environ["DEYE_EMAIL"]
+PASSWORD = os.environ["DEYE_PASSWORD"]
+STATION_ID = os.environ.get("DEYE_STATION_ID", "").strip()
 
 
 def call(path, body, token=None, query=None):
-    url = BASE + path
-    if query:
-        url += "?" + urllib.parse.urlencode(query)
+    url = BASE + path + ("?" + urllib.parse.urlencode(query) if query else "")
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(url, json.dumps(body).encode(), headers, method="POST")
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+        data = json.load(r)
+    if data.get("success") is False:
+        raise SystemExit(f"{path}: {data.get('code')} {data.get('msg')}")
+    return data
 
 
 def num(d, *keys):
@@ -27,41 +26,44 @@ def num(d, *keys):
         v = d.get(k)
         if isinstance(v, (int, float)):
             return v
+        if isinstance(v, str):
+            try:
+                return float(v)
+            except ValueError:
+                pass
     return None
 
 
-token = call(
-    "/account/v1.0/token",
+t = call(
+    "/account/token",
     {"appSecret": APP_SECRET, "email": EMAIL,
      "password": hashlib.sha256(PASSWORD.encode()).hexdigest()},
-    query={"appId": APP_ID, "language": "en"},
-)["access_token"]
+    query={"appId": APP_ID},
+)
+token = t.get("accessToken") or t.get("access_token")
+if not token:
+    raise SystemExit("no token in reply, keys: " + ", ".join(t))
 
 if not STATION_ID:
-    st = call("/station/v1.0/list", {"pageNum": 1, "pageSize": 10}, token)
-    STATION_ID = str(st["stationList"][0]["id"])
+    st = call("/station/list", {"page": 1, "size": 10}, token)["stationList"][0]
+    STATION_ID = str(st.get("id") or st.get("stationId"))
 
-rt = call("/station/v1.0/realTime", {"stationId": int(STATION_ID)}, token)
+rt = call("/station/latest", {"stationId": int(STATION_ID)}, token)
+print("station/latest:", json.dumps(rt))
 
-day_kwh = None
-try:
-    today = datetime.now(TZ).strftime("%Y-%m-%d")
-    h = call("/station/v1.0/history",
-             {"stationId": int(STATION_ID), "timeType": 2,
-              "startTime": today, "endTime": today}, token)
-    items = h.get("stationDataItems") or []
-    if items:
-        day_kwh = num(items[0], "generationValue")
-except Exception as e:
-    print("day total skipped:", e)
+measured = rt.get("lastUpdateTime")
+if isinstance(measured, (int, float)) and measured < 1e11:
+    measured = int(measured * 1000)
 
 out = {
-    "soc": num(rt, "batterySoc"),
+    "soc": num(rt, "batterySOC", "batterySoc"),
     "pv_w": num(rt, "generationPower"),
-    "load_w": num(rt, "usePower"),
-    "grid_w": num(rt, "wirePower"),
+    "load_w": num(rt, "consumptionPower"),
+    "grid_w": num(rt, "gridPower", "wirePower"),
     "batt_w": num(rt, "batteryPower"),
-    "day_kwh": day_kwh,
+    "charge_w": num(rt, "chargePower"),
+    "discharge_w": num(rt, "dischargePower"),
+    "measured": measured,
     "updated": int(time.time() * 1000),
 }
 with open("data.json", "w") as f:
