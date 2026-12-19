@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Get previous data
+        run: git fetch -q --depth 1 origin data && git show FETCH_HEAD:data.json > prev.json || true
       - name: Fetch Deye data
         env:
           DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}

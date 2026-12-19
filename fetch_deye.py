@@ -66,6 +66,20 @@ out = {
     "measured": measured,
     "updated": int(time.time() * 1000),
 }
+
+# History for the widget chart: [time ms, soc, pv W], last 24 hours.
+hist = []
+try:
+    with open("prev.json") as f:
+        hist = json.load(f).get("hist") or []
+except Exception:
+    pass
+at = measured if isinstance(measured, int) else out["updated"]
+hist = [h for h in hist if isinstance(h, list) and len(h) == 3 and at - h[0] < 24 * 3600 * 1000 and h[0] < at]
+if out["soc"] is not None:
+    hist.append([at, out["soc"], out["pv_w"] or 0])
+out["hist"] = hist
+
 with open("data.json", "w") as f:
     json.dump(out, f)
 print(out)
