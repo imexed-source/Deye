@@ -37,6 +37,7 @@ jobs:
           DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
           AUX_EMAIL: ${{ secrets.AUX_EMAIL }}
           AUX_PASSWORD: ${{ secrets.AUX_PASSWORD }}
+          AUX_REGION: ${{ secrets.AUX_REGION }}
         run: |
           ok=0
           end=$((SECONDS + 3300))
