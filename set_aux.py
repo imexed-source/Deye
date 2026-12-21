@@ -7,6 +7,11 @@ Inputs (environment, from the workflow form; empty or "unchanged" = leave as is)
   AUX_SET_TARGET   heating water target in °C, 25–45, whole or .5 degrees
   AUX_SET_HEATING  on | off
   AUX_SET_MODE     heat | cool
+  AUX_SET_HOTWATER on | off   (hot water / ГВС)
+  AUX_WAIT_PHASES_V  if set (e.g. 185): first wait until all three grid phase
+                     voltages in data.json (branch "data", from the Deye job)
+                     are above this on two fresh readings in a row, then send.
+                     Gives up after AUX_WAIT_HOURS (default 5.5).
 
 It reads the heat pump, sends only the requested changes, reads it again and
 fails unless the cloud now reports the new values. Uses the same cloud client
@@ -14,9 +19,13 @@ as fetch_aux.py (maeek/ha-aux-cloud, pinned, in AUX_LIB).
 """
 
 import asyncio
+import base64
+import json
 import os
 import sys
+import time
 import types
+import urllib.request
 
 EMAIL = os.environ.get("AUX_EMAIL", "").strip()
 PASSWORD = os.environ.get("AUX_PASSWORD", "")
@@ -54,8 +63,13 @@ def requested():
         if mode not in MODES:
             sys.exit(f"режим «{mode}»: нужно heat или cool")
         values["ac_mode"] = MODES[mode]
+    hot = arg("AUX_SET_HOTWATER")
+    if hot:
+        if hot not in ("on", "off"):
+            sys.exit(f"ГВС «{hot}»: нужно on или off")
+        values["hp_pwr"] = 1 if hot == "on" else 0
     if not values:
-        sys.exit("ничего не задано: укажи уставку, отопление или режим")
+        sys.exit("ничего не задано: укажи уставку, отопление, режим или ГВС")
     return values
 
 
@@ -63,7 +77,44 @@ def show(p):
     t = p.get("ac_temp")
     return (f"отопление {'вкл' if p.get('ac_pwr') == 1 else 'выкл'}, "
             f"режим {MODE_NAMES.get(p.get('ac_mode'), p.get('ac_mode'))}, "
-            f"уставка воды {t / 10 if isinstance(t, (int, float)) else '?'} °C")
+            f"уставка воды {t / 10 if isinstance(t, (int, float)) else '?'} °C, "
+            f"ГВС {'вкл' if p.get('hp_pwr') == 1 else 'выкл'}")
+
+
+def read_phases():
+    """Grid phase voltages and their age (s) from the published data.json."""
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/contents/data.json?ref=data",
+        headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                 "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        d = json.loads(base64.b64decode(json.load(r)["content"]))
+    volts = [p.get("v") for p in d.get("grid_phases") or []]
+    return volts, time.time() - d.get("updated", 0) / 1000, d.get("updated")
+
+
+def wait_for_phases(limit):
+    """Block until all three phases are above limit on two fresh readings in a row."""
+    hours = float(os.environ.get("AUX_WAIT_HOURS", "5.5"))
+    deadline = time.time() + hours * 3600
+    good, last = 0, None
+    while True:
+        try:
+            volts, age, stamp = read_phases()
+            ok = (len(volts) == 3 and age < 600
+                  and all(isinstance(v, (int, float)) and v > limit for v in volts))
+            if stamp != last:
+                good = good + 1 if ok else 0
+                last = stamp
+            print(time.strftime("%H:%M:%S"), "phases", volts, f"age {age:.0f}s", "ok" if ok else "wait")
+            if good >= 2:
+                summary(f"Все фазы выше {limit:g} В: {volts}")
+                return
+        except Exception as e:
+            print("phases read failed:", e)
+        if time.time() > deadline:
+            sys.exit(f"за {hours:g} ч фазы так и не поднялись выше {limit:g} В, команду не отправлял")
+        time.sleep(60)
 
 
 def summary(line):
@@ -128,7 +179,16 @@ async def run(values):
 def main():
     if not EMAIL or not PASSWORD:
         sys.exit("нет секретов AUX_EMAIL/AUX_PASSWORD")
-    asyncio.run(run(requested()))
+    values = requested()
+    limit = arg("AUX_WAIT_PHASES_V")
+    if limit:
+        try:
+            limit = float(limit)
+        except ValueError:
+            sys.exit(f"порог фаз «{limit}» не число")
+        summary(f"Жду, когда все три фазы будут выше {limit:g} В, потом отправлю: {values}")
+        wait_for_phases(limit)
+    asyncio.run(run(values))
 
 
 if __name__ == "__main__":
