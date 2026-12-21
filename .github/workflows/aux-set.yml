@@ -18,15 +18,24 @@ on:
         type: choice
         options: [unchanged, heat, cool]
         default: unchanged
+      hotwater:
+        description: "ГВС (горячая вода)"
+        type: choice
+        options: [unchanged, "on", "off"]
+        default: unchanged
+      wait_phases_v:
+        description: "Ждать, пока все три фазы выше этого напряжения, В (пусто = сразу)"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
-  group: aux-set
+  group: aux-set-${{ inputs.wait_phases_v != '' && 'wait' || 'now' }}
   cancel-in-progress: false
 jobs:
   set:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,4 +53,7 @@ jobs:
           AUX_SET_TARGET: ${{ inputs.target }}
           AUX_SET_HEATING: ${{ inputs.heating }}
           AUX_SET_MODE: ${{ inputs.mode }}
+          AUX_SET_HOTWATER: ${{ inputs.hotwater }}
+          AUX_WAIT_PHASES_V: ${{ inputs.wait_phases_v }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 set_aux.py
