@@ -18,6 +18,15 @@ jobs:
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Prepare AUX heat pump reader (read only)
+        # Cloud client from the open-source Home Assistant integration maeek/ha-aux-cloud
+        # (MIT), pinned to one reviewed commit. Any failure here leaves the Deye data alone.
+        run: |
+          pip install -q aiohttp==3.* pycryptodome==3.* || true
+          git init -q aux_lib && git -C aux_lib fetch -q --depth 1 https://github.com/maeek/ha-aux-cloud.git a276d416868238590ae626c159866890b58f458b && git -C aux_lib checkout -q FETCH_HEAD || echo "aux lib not available"
       - name: Get previous data
         run: git fetch -q --depth 1 origin data && git show FETCH_HEAD:data.json > prev.json || true
       - name: Fetch and publish data.json every 2 minutes
@@ -26,12 +35,15 @@ jobs:
           DEYE_APP_SECRET: ${{ secrets.DEYE_APP_SECRET }}
           DEYE_EMAIL: ${{ secrets.DEYE_EMAIL }}
           DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
+          AUX_EMAIL: ${{ secrets.AUX_EMAIL }}
+          AUX_PASSWORD: ${{ secrets.AUX_PASSWORD }}
         run: |
           ok=0
           end=$((SECONDS + 3300))
           while true; do
             started=$SECONDS
             if python3 fetch_deye.py; then
+              python3 fetch_aux.py || echo "aux step failed"
               rm -rf out && mkdir out
               cp data.json out/
               cp data.json prev.json
