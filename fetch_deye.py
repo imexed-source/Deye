@@ -67,6 +67,72 @@ out = {
     "updated": int(time.time() * 1000),
 }
 
+
+
+def grid_phases():
+    """Per-phase grid voltage (V), current (A) and power (W) from the inverter.
+
+    /station/latest has no phase data, so this reads /device/latest for the
+    station's inverter. Key names (GridVoltageL1, GridCurrentL1, GridPowerL1 ...)
+    are the ones Deye Cloud uses for 3-phase hybrids; current and power come
+    from the external CT (city side) when present. Anything missing becomes
+    null, and any error here leaves the rest of data.json untouched.
+    """
+    sn = os.environ.get("DEYE_DEVICE_SN", "").strip()
+    if not sn:
+        try:
+            with open(SN_CACHE) as f:
+                sn = f.read().strip()
+        except OSError:
+            pass
+    if not sn:
+        items = call("/station/device",
+                     {"page": 1, "size": 50, "stationIds": [int(STATION_ID)]},
+                     token).get("deviceListItems") or []
+        inverters = [d for d in items if str(d.get("deviceType", "")).upper() == "INVERTER"]
+        if not inverters:
+            raise ValueError("no inverter in /station/device")
+        sn = str(inverters[0]["deviceSn"])
+        with open(SN_CACHE, "w") as f:
+            f.write(sn)
+    dev = call("/device/latest", {"deviceList": [sn]}, token).get("deviceDataList") or []
+    values = {}
+    for d in dev:
+        for item in d.get("dataList") or []:
+            if item.get("key"):
+                values[item["key"]] = item.get("value")
+    print("device/latest grid keys:",
+          {k: v for k, v in values.items() if k.startswith(("Grid", "ExternalCT", "Meter"))})
+    # Current and power: the city side first (external CT / meter at the house
+    # entrance), the inverter's own grid port only when those are missing.
+    city = {"a": ("ExternalCTCurrentL{n}", "ExternalCT{n}Current", "MeterCurrentL{n}"),
+            "w": ("ExternalCTPowerL{n}", "ExternalCT{n}Power", "MeterPowerL{n}")}
+    port = {"a": ("GridCurrentL{n}",), "w": ("GridPowerL{n}",)}
+    phases, used = [], set()
+    for n in ("1", "2", "3"):
+        ph = {"v": num(values, "GridVoltageL" + n)}
+        for f in ("a", "w"):
+            v = num(values, *[k.format(n=n) for k in city[f]])
+            if v is not None:
+                used.add("external_ct")
+            else:
+                v = num(values, *[k.format(n=n) for k in port[f]])
+                if v is not None:
+                    used.add("grid_port")
+            ph[f] = v
+        phases.append(ph)
+    src = used.pop() if len(used) == 1 else ("mixed" if used else None)
+    return phases, src
+
+
+SN_CACHE = "inverter_sn.txt"
+try:
+    out["grid_phases"], out["grid_phases_src"] = grid_phases()
+except (Exception, SystemExit) as e:  # never fail the run because of phase data
+    print("grid_phases failed:", repr(e))
+    out["grid_phases"] = [{"v": None, "a": None, "w": None} for _ in range(3)]
+    out["grid_phases_src"] = None
+
 # History for the widget chart: [time ms, soc, pv W], last 24 hours.
 hist = []
 try:
