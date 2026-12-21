@@ -1,0 +1,47 @@
+name: aux-set
+# Changes the AUX heat pump's heating settings. Runs only when started by hand
+# (Actions → aux-set → Run workflow) or by Claude on request. Never scheduled.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Уставка воды отопления, °C (25–45, пусто = не менять)"
+        required: false
+        default: ""
+      heating:
+        description: "Отопление"
+        type: choice
+        options: [unchanged, "on", "off"]
+        default: unchanged
+      mode:
+        description: "Режим"
+        type: choice
+        options: [unchanged, heat, cool]
+        default: unchanged
+permissions:
+  contents: read
+concurrency:
+  group: aux-set
+  cancel-in-progress: false
+jobs:
+  set:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Prepare AUX client
+        run: |
+          pip install -q aiohttp==3.* pycryptodome==3.*
+          git init -q aux_lib && git -C aux_lib fetch -q --depth 1 https://github.com/maeek/ha-aux-cloud.git a276d416868238590ae626c159866890b58f458b && git -C aux_lib checkout -q FETCH_HEAD
+      - name: Change heat pump settings
+        env:
+          AUX_EMAIL: ${{ secrets.AUX_EMAIL }}
+          AUX_PASSWORD: ${{ secrets.AUX_PASSWORD }}
+          AUX_REGION: ${{ secrets.AUX_REGION }}
+          AUX_SET_TARGET: ${{ inputs.target }}
+          AUX_SET_HEATING: ${{ inputs.heating }}
+          AUX_SET_MODE: ${{ inputs.mode }}
+        run: python3 set_aux.py
