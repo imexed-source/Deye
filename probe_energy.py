@@ -22,6 +22,18 @@ def deye():
     tok = t.get("accessToken")
     st = call("/station/list", {"page": 1, "size": 10}, tok)["stationList"][0]
     sid = int(st.get("id") or st.get("stationId"))
+    import statistics as S, datetime as D
+    for day in ("2026-12-19", "2026-12-20", "2026-12-21"):
+        d = call("/station/history", {"stationId": sid, "granularity": 1, "startAt": day, "endAt": day}, tok)
+        items = d.get("stationDataItems") or []
+        by = {}
+        for it in items:
+            h = (D.datetime.fromtimestamp(it["timeStamp"], D.timezone.utc) + D.timedelta(hours=2)).hour
+            by.setdefault(h, []).append(it.get("consumptionPower") or 0)
+        print(day, "n", len(items))
+        for h in sorted(by):
+            v = sorted(by[h]); print(f"  {h:02d} min {v[0]:.0f} p25 {v[len(v)//4]:.0f} med {S.median(v):.0f} max {v[-1]:.0f}")
+    return
     for g, a, b in ((2, "2026-12-15", "2026-12-22"), (1, "2026-12-21", "2026-12-21")):
         try:
             d = call("/station/history", {"stationId": sid, "granularity": g, "startAt": a, "endAt": b}, tok)
@@ -78,7 +90,7 @@ try:
     deye()
 except Exception as e:
     print("deye failed:", type(e).__name__, str(e)[:200])
-try:
+if 0:
     asyncio.run(aux())
 except Exception as e:
     print("aux failed:", type(e).__name__, str(e)[:200])
