@@ -14,8 +14,16 @@ Normal mode (every 2 hours):
   clamp 35–43, at most 1 °C per step. Hot water is not touched.
 
 Outage mode: all three grid phase voltages (data.json grid_phases) below 50 V on
-two fresh readings in a row. Then hot water OFF and heating target a flat 35 °C;
-if the battery (data.json soc) falls to 50 % or less, heating OFF too. When all
+two fresh readings in a row. Then hot water OFF and heating target 35 °C at once.
+After that the target follows the battery (Borys, 22.12: «по градусам можешь
+регулировать… главное, чтобы сильно не высаживало»), re-checked every 15 minutes,
+at most 1 °C per step, always within 33–37:
+  33 if the battery (data.json soc) is below 70 % or falls faster than 8 %/h
+      (data.json hist, last ~40 minutes);
+  37 if the battery is 90 % or more and a room is 0.5 °C or more below its own
+      setpoint (Гостиная, Кухня, Детская, Спальня, Гардероб, Кабинет);
+  35 otherwise.
+If the battery falls to 50 % or less, heating OFF. When all
 phases are above 185 V on two fresh readings: heating back ON if this script
 turned it off, target straight back to the curve, hot water back ON only if it
 was on before the outage.
@@ -37,7 +45,14 @@ import urllib.request
 MIN_T, MAX_T = 35.0, 43.0
 MAX_AGE = 30 * 60
 CURVE_EVERY = 2 * 3600
-OUTAGE_T = 35.0
+OUTAGE_T = 35.0                 # target at the start of an outage
+OUT_MIN, OUT_MAX = 33.0, 37.0   # range during an outage
+OUT_EVERY = 15 * 60             # how often the outage target is re-checked
+SOC_LOW, SOC_FULL = 70.0, 90.0  # below → 33; at or above (+ cold room) → 37
+FAST_DROP = 8.0                 # %/h battery drop that counts as fast → 33
+RATE_WINDOW = 40 * 60           # look back this far in data.json hist
+COLD_BY = 0.5                   # room this far below its setpoint counts as cold
+WATCHED = ("гостиная", "кухня", "детская", "спальня", "гардероб", "кабинет")
 SOC_OFF = 50.0
 RETRY_AFTER = 15 * 60
 OFF_V, ON_V = 50.0, 185.0
@@ -87,6 +102,54 @@ def room_temps(rooms):
         if isinstance(t, (int, float)):
             out.append(t)
     return out
+
+
+def soc_drop_per_hour(data, now):
+    """Battery fall in %/h over the last RATE_WINDOW (positive = falling), or None."""
+    pts = [(h[0] / 1000, h[1]) for h in data.get("hist") or []
+           if isinstance(h, list) and len(h) >= 2 and isinstance(h[1], (int, float))]
+    soc = data.get("soc")
+    if isinstance(soc, (int, float)) and data.get("measured"):
+        pts.append((data["measured"] / 1000, soc))
+    pts = sorted(p for p in pts if now - RATE_WINDOW - 300 <= p[0] <= now + 60)
+    if len(pts) < 2:
+        return None
+    first, last = pts[0], pts[-1]
+    if last[0] - first[0] < 20 * 60:
+        return None
+    return round((first[1] - last[1]) / ((last[0] - first[0]) / 3600), 1)
+
+
+def cold_rooms(rooms):
+    """Watched rooms at least COLD_BY below their own setpoint: ["Детская 21.3/22", ...]."""
+    out = []
+    for r in rooms:
+        name = r.get("name") or ""
+        sp = r.get("setpoint")
+        if not name.lower().startswith(WATCHED) or r.get("online") is False:
+            continue
+        t = r.get("ext_sensor_temp") if r.get("ext_sensor_temp") is not None else r.get("temp")
+        if isinstance(sp, (int, float)) and isinstance(t, (int, float)) and t <= sp - COLD_BY:
+            out.append(f"{name} {t:g}/{sp:g}")
+    return out
+
+
+def outage_target(data, rooms_doc, rooms_fresh, current, now):
+    """Wanted outage target (33/35/37), next step and the reasons for the log."""
+    soc = data.get("soc")
+    rate = soc_drop_per_hour(data, now)
+    cold = cold_rooms(rooms_doc.get("rooms") or []) if rooms_fresh else None
+    if isinstance(soc, (int, float)) and soc < SOC_LOW:
+        want, why = OUT_MIN, f"батарея {soc:g}% < {SOC_LOW:g}%"
+    elif rate is not None and rate > FAST_DROP:
+        want, why = OUT_MIN, f"батарея падает {rate:g}%/ч"
+    elif isinstance(soc, (int, float)) and soc >= SOC_FULL and cold:
+        want, why = OUT_MAX, "батарея полная, прохладно: " + ", ".join(cold)
+    else:
+        want, why = OUTAGE_T, "обычный режим отключения"
+    cur = max(OUT_MIN, min(OUT_MAX, float(current)))
+    new = cur + max(-1.0, min(1.0, want - cur))
+    return new, {"soc_drop_h": rate, "cold": cold, "want": want, "why": why}
 
 
 def grid_class(data):
@@ -172,8 +235,18 @@ def tick(state, rooms_doc, data_doc, now):
             changes["heating"] = "off"
             st["heating_off_by_auto"] = True
             entry["event"] = entry.get("event") or "heating_off_low_battery"
-        elif heating_ok and current != OUTAGE_T:
-            changes["target"] = f"{OUTAGE_T:g}"
+        elif heating_ok and switched:
+            st["last_target"] = int(now)
+            if current != OUTAGE_T:
+                changes["target"] = f"{OUTAGE_T:g}"
+        elif heating_ok and (now - st.get("last_target", 0) >= OUT_EVERY
+                             or not OUT_MIN <= current <= OUT_MAX):
+            rooms_fresh = not rooms_doc.get("stale") and rooms_age <= MAX_AGE
+            new, info = outage_target(data_doc, rooms_doc, rooms_fresh, current, now)
+            entry.update(info)
+            st["last_target"] = int(now)
+            if new != current:
+                changes["target"] = f"{new:g}"
     else:
         if st.get("restore_heating"):
             if hp.get("heating_on") is not True:
