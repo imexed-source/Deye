@@ -6,8 +6,6 @@ on:
   schedule:
     - cron: "7 * * * *"
   workflow_dispatch:
-  push:  # TEMP test trigger, removed before merge
-    branches: [claude/project-thread-762so8]
 permissions:
   contents: write
 concurrency:
