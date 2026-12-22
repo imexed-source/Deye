@@ -11,6 +11,10 @@ repository secrets DANFOSS_KEY and DANFOSS_SECRET.
 Ally radiator heads, Ally room sensors and Icon2 room thermostats all appear,
 as long as they are connected through the Danfoss Ally gateway.
 
+Also adds the outdoor air temperature ("outdoor_c") from the free Open-Meteo
+weather service for the village of Khodosivka (village-level coordinates, no
+key). It is the weather forecast reading, not a sensor at the house.
+
 Exit codes: 0 = rooms.json written, 1 = error (prev.json kept, marked stale),
 3 = no secrets yet (nothing to do).
 """
@@ -31,6 +35,9 @@ OUT = os.environ.get("DANFOSS_OUT", "rooms.json")
 PREV = os.environ.get("DANFOSS_PREV", "rooms_prev.json")
 TOKEN_FILE = "danfoss_token.json"  # never published
 INVALID_RAW = -32768
+# Khodosivka (village centre, rounded), Kyiv oblast.
+WEATHER_URL = ("https://api.open-meteo.com/v1/forecast?latitude=50.28&longitude=30.52"
+               "&current=temperature_2m&timezone=UTC")
 
 
 def load(path):
@@ -79,6 +86,21 @@ def num(v, div):
     return round(raw / div, 2)
 
 
+def outdoor():
+    """Current outdoor air temperature, °C, and the time Open-Meteo gives for it."""
+    try:
+        req = urllib.request.Request(WEATHER_URL, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            cur = json.loads(r.read()).get("current") or {}
+        t = cur.get("temperature_2m")
+        if isinstance(t, (int, float)):
+            return {"outdoor_c": round(float(t), 1), "outdoor_time": cur.get("time"),
+                    "outdoor_src": "open-meteo"}
+    except Exception as e:
+        print(f"weather error: {type(e).__name__}", file=sys.stderr)
+    return {}
+
+
 def describe(device):
     st = {s.get("code"): s.get("value") for s in device.get("status") or []}
     floor_sensor = bool(st.get("floor_sensor"))
@@ -122,7 +144,7 @@ def main():
         # Gateways and controllers have no room temperature: keep only rooms.
         rooms = [r for r in rooms if "temp" in r or "setpoint" in r]
         rooms.sort(key=lambda r: r.get("name", ""))
-        out = {"updated": int(time.time() * 1000), "stale": False, "rooms": rooms}
+        out = {"updated": int(time.time() * 1000), "stale": False, **outdoor(), "rooms": rooms}
         save(OUT, out)
         save(PREV, out)
         print(f"rooms: {len(rooms)} of {len(devices)} devices")
@@ -136,6 +158,7 @@ def main():
     prev = load(PREV)
     if prev.get("rooms"):
         prev["stale"] = True
+        prev.update(outdoor())
         save(OUT, prev)
     return 1
 
