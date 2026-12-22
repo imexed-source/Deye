@@ -90,7 +90,4 @@ try:
     deye()
 except Exception as e:
     print("deye failed:", type(e).__name__, str(e)[:200])
-if 0:
-    asyncio.run(aux())
-except Exception as e:
-    print("aux failed:", type(e).__name__, str(e)[:200])
+print("done")
