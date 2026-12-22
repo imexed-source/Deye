@@ -1,0 +1,49 @@
+name: daily-energy
+# Daily energy totals (daily_energy.py, read only) in daily.json on branch "daily".
+# Runs about hourly: one sample of rooms and heat pump state, then recomputes the
+# last 7 finished days and today so far from Deye Cloud.
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+  push:  # TEMP test trigger, removed before merge
+    branches: [claude/project-thread-762so8]
+permissions:
+  contents: write
+concurrency:
+  group: daily-energy
+  cancel-in-progress: false
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Get previous daily.json
+        run: |
+          # If the branch exists it must be read, or the history would be lost.
+          if git ls-remote --exit-code -q origin daily; then
+            git fetch -q --depth 1 origin daily
+            git show FETCH_HEAD:daily.json > daily.json
+          fi
+      - name: Compute
+        env:
+          DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}
+          DEYE_APP_SECRET: ${{ secrets.DEYE_APP_SECRET }}
+          DEYE_EMAIL: ${{ secrets.DEYE_EMAIL }}
+          DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 daily_energy.py
+      - name: Publish daily.json
+        run: |
+          rm -rf out && mkdir out && cp daily.json out/
+          cd out
+          git init -q -b daily
+          git config user.name "daily-bot"
+          git config user.email "daily-bot@users.noreply.github.com"
+          git add daily.json
+          git commit -q -m "update"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" daily
