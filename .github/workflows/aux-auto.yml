@@ -1,0 +1,76 @@
+name: aux-auto
+# Automatic heating for the AUX heat pump (auto_heat.py): weather/room curve every
+# 2 hours and power-outage mode. One job works for almost an hour and checks every
+# 3 minutes; the next job starts hourly (cron) and also by itself when this one ends.
+# To stop: Actions → aux-auto → "..." → Disable workflow.
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Только проверить решение, ничего не менять (один раз)"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: aux-auto
+  cancel-in-progress: true
+jobs:
+  auto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Prepare AUX client
+        run: |
+          pip install -q aiohttp==3.* pycryptodome==3.*
+          git init -q aux_lib && git -C aux_lib fetch -q --depth 1 https://github.com/maeek/ha-aux-cloud.git a276d416868238590ae626c159866890b58f458b && git -C aux_lib checkout -q FETCH_HEAD
+      - name: Get previous state
+        run: |
+          git fetch -q --depth 1 origin autoheat || exit 0
+          git show FETCH_HEAD:auto_heat_state.json > auto_heat_state.json || true
+          git show FETCH_HEAD:auto_heat_log.json > auto_heat_log.json || true
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_DRY_RUN: "1"
+        run: python3 auto_heat.py
+      - name: Check every 3 minutes
+        if: ${{ !inputs.dry_run }}
+        env:
+          AUX_EMAIL: ${{ secrets.AUX_EMAIL }}
+          AUX_PASSWORD: ${{ secrets.AUX_PASSWORD }}
+          AUX_REGION: ${{ secrets.AUX_REGION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=$((SECONDS + 3300))
+          while true; do
+            started=$SECONDS
+            python3 auto_heat.py || echo "tick failed"
+            rm -rf out && mkdir out
+            cp auto_heat_state.json out/ 2>/dev/null || true
+            cp auto_heat_log.json out/ 2>/dev/null || true
+            (
+              cd out
+              git init -q -b autoheat
+              git config user.name "auto-heat-bot"
+              git config user.email "auto-heat-bot@users.noreply.github.com"
+              git add -A && git commit -q -m "update" && \
+              git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" autoheat
+            ) || echo "push failed"
+            [ $SECONDS -ge $end ] && break
+            spent=$((SECONDS - started))
+            [ $spent -lt 180 ] && sleep $((180 - spent))
+          done
+      - name: Start the next job
+        if: ${{ !inputs.dry_run && (success() || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run aux-auto.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
