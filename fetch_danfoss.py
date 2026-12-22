@@ -101,6 +101,31 @@ def outdoor():
     return {}
 
 
+MODE_SETPOINT = {
+    "manual": "manual_mode_fast",
+    "at_home": "at_home_setting", "home": "at_home_setting",
+    "leaving_home": "leaving_home_setting", "away": "leaving_home_setting",
+    "pause": "pause_setting",
+    "holiday": "holiday_setting",
+}
+
+
+def active_setpoint(st):
+    """The setpoint the app shows: it depends on the mode.
+
+    temp_set is often a stale value; the active one is manual_mode_fast in
+    manual mode (or after a manual change), at_home_setting on schedule, etc.
+    Same logic as the Home Assistant integration MTrab/danfoss_ally.
+    """
+    keys = ("manual_mode_fast", "at_home_setting", "leaving_home_setting",
+            "pause_setting", "holiday_setting")
+    if not any(k in st for k in keys):
+        return "temp_set"
+    if st.get("SetpointChangeSource") == "Manual":
+        return "manual_mode_fast"
+    return MODE_SETPOINT.get(st.get("mode"), "manual_mode_fast")
+
+
 def describe(device):
     st = {s.get("code"): s.get("value") for s in device.get("status") or []}
     floor_sensor = bool(st.get("floor_sensor"))
@@ -109,7 +134,8 @@ def describe(device):
         "model": device.get("model") or device.get("device_type"),
         "online": device.get("online"),
         "temp": num(st.get("temp_current"), 10),
-        "setpoint": num(st.get("temp_set"), 10),
+        "setpoint": num(st.get(active_setpoint(st)), 10),
+        "setpoint_src": active_setpoint(st),
         "mode": st.get("mode"),
         "valve": st.get("pi_heating_demand"),
         "battery": st.get("battery_percentage"),
