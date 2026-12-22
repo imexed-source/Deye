@@ -23,7 +23,14 @@ at most 1 °C per step, always within 33–37:
   37 if the battery is 90 % or more and a room is 0.5 °C or more below its own
       setpoint (Гостиная, Кухня, Детская, Спальня, Гардероб, Кабинет);
   35 otherwise.
-If the battery falls to 50 % or less, heating OFF. When all
+If the battery falls to 50 % or less, heating OFF. Borys, 22.12: «можно в крайнем
+случае опускать до 30%, если… через 2 часа условно включится». So the limit is 30 %
+while the published schedule for queue 5.2 (Kyiv region, outage-data-ua project,
+the data behind esvitlo.site) shows that the outage slot we are in ends within
+2 hours; otherwise, if the schedule can't be read, or the outage has run past
+the slot, it stays 50 %. Also 30 % when power is back but the phases sag (all
+three 100–185 V, the inverter still runs from the battery): Borys says they level
+out in 1–2 hours. That counts for 3 hours from the first sagging reading. When all
 phases are above 185 V on two fresh readings: heating back ON if this script
 turned it off, target straight back to the curve, hot water back ON only if it
 was on before the outage.
@@ -52,6 +59,13 @@ SOC_LOW, SOC_FULL = 70.0, 90.0  # below → 33; at or above (+ cold room) → 37
 FAST_DROP = 8.0                 # %/h battery drop that counts as fast → 33
 RATE_WINDOW = 40 * 60           # look back this far in data.json hist
 COLD_BY = 0.5                   # room this far below its setpoint counts as cold
+SOC_OFF_SHORT = 30.0            # limit when the schedule says power is back within…
+SHORT_OUTAGE = 2 * 3600         # …this long
+SCHEDULE_URL = "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json"
+QUEUE = "GPV5.2"
+OFF_VALUES = ("no", "first", "second", "maybe", "mfirst", "msecond")  # "maybe" counts as off
+SAG_V = 100.0                   # all phases 100–185 V: power is back but sagging
+SAG_MAX = 3 * 3600              # sagging counts as "back soon" for this long
 WATCHED = ("гостиная", "кухня", "детская", "спальня", "гардероб", "кабинет")
 SOC_OFF = 50.0
 RETRY_AFTER = 15 * 60
@@ -152,6 +166,65 @@ def outage_target(data, rooms_doc, rooms_fresh, current, now):
     return new, {"soc_drop_h": rate, "cold": cold, "want": want, "why": why}
 
 
+def off_intervals(doc, queue=QUEUE):
+    """Scheduled outage intervals [(start, end) unix s] for the queue, today and tomorrow."""
+    days = ((doc.get("fact") or {}).get("data")) or {}
+    slots = []
+    for day, groups in days.items():
+        try:
+            day0 = int(day)
+        except (TypeError, ValueError):
+            continue
+        for hour, val in ((groups or {}).get(queue) or {}).items():
+            try:
+                h0 = day0 + (int(hour) - 1) * 3600
+            except (TypeError, ValueError):
+                continue
+            if val in ("no", "maybe"):
+                slots.append((h0, h0 + 3600))
+            elif val in ("first", "mfirst"):
+                slots.append((h0, h0 + 1800))
+            elif val in ("second", "msecond"):
+                slots.append((h0 + 1800, h0 + 3600))
+    merged = []
+    for a, b in sorted(slots):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def back_by_schedule(doc, now):
+    """End of the scheduled slot we are in (unix s), or None if we are not inside one."""
+    for a, b in off_intervals(doc):
+        if a <= now < b:
+            return b
+    return None
+
+
+def soc_limit(now, fetch_schedule, sag_since=None):
+    """30 % if power is sagging back or the schedule says it is back within 2 h, else 50 %."""
+    if sag_since is not None and now - sag_since <= SAG_MAX:
+        return SOC_OFF_SHORT, f"свет есть, фазы просели ({(now - sag_since) / 60:.0f} мин)"
+    try:
+        back = back_by_schedule(fetch_schedule(), now)
+    except Exception as e:
+        return SOC_OFF, f"график не прочитан: {type(e).__name__}"[:80]
+    if back is None:
+        return SOC_OFF, "по графику 5.2 сейчас не отключение (вышли за график или его нет)"
+    left = (back - now) / 60
+    if back - now <= SHORT_OUTAGE:
+        return SOC_OFF_SHORT, f"по графику свет через {left:.0f} мин"
+    return SOC_OFF, f"по графику свет через {left:.0f} мин (больше 2 ч)"
+
+
+def fetch_schedule():
+    req = urllib.request.Request(SCHEDULE_URL, headers={"User-Agent": "auto-heat"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
 def grid_class(data):
     """'off' if all phases < 50 V, 'on' if all > 185 V, else None."""
     volts = [p.get("v") for p in data.get("grid_phases") or []]
@@ -177,7 +250,7 @@ def curve(rooms_doc, current):
                   "base": base, "want": want}
 
 
-def tick(state, rooms_doc, data_doc, now):
+def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
     """Return (changes to send, log entry, new state)."""
     st = dict(state)
     st.setdefault("mode", "normal")
@@ -202,6 +275,7 @@ def tick(state, rooms_doc, data_doc, now):
                   restore_heating=bool(st.get("heating_off_by_auto")), heating_off_by_auto=False,
                   last_target=0)
         st.pop("outage_since", None)
+        st.pop("sag_since", None)
         switched = "outage_end"
     if switched:
         entry["event"] = switched
@@ -231,7 +305,15 @@ def tick(state, rooms_doc, data_doc, now):
     soc = data_doc.get("soc")
     entry["soc"] = soc
     if st["mode"] == "outage":
-        if isinstance(soc, (int, float)) and soc <= SOC_OFF and hp.get("heating_on") is True:
+        sag = len(volts) == 3 and all(isinstance(v, (int, float)) and SAG_V <= v < ON_V for v in volts)
+        if sag:
+            st.setdefault("sag_since", int(now))
+        else:
+            st.pop("sag_since", None)
+        limit, why_limit = (soc_limit(now, schedule, st.get("sag_since"))
+                            if hp.get("heating_on") is True else (SOC_OFF, ""))
+        entry["soc_off"], entry["soc_off_why"] = limit, why_limit
+        if isinstance(soc, (int, float)) and soc <= limit and hp.get("heating_on") is True:
             changes["heating"] = "off"
             st["heating_off_by_auto"] = True
             entry["event"] = entry.get("event") or "heating_off_low_battery"
