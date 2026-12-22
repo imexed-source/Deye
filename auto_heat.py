@@ -1,0 +1,242 @@
+"""Automatic heating for the AUX heat pump: outdoor/room curve and power-outage mode.
+
+Borys asked for this on 22.12.2026 («Можешь задавать по улице», «Меняй сам», and:
+when the power is cut, hot water off and heating only on maintenance). The aux-auto
+workflow calls this script every few minutes; one call = one "tick". Changes go
+through set_aux.py (unchanged), which checks that the heat pump accepted them.
+
+Normal mode (every 2 hours):
+  base by outdoor (rooms.json "outdoor_c"): ≥ +8 → 35, +4…+8 → 37, 0…+4 → 39,
+      −5…0 → 41, < −5 → 43. Without outdoor data the current target is the base.
+  −1 if the average of heated rooms > 22.3, +1 if any heated room < 20.5
+      (bathroom sensors ignored; a radiator head with an external sensor counts
+      by that sensor, so the Гардероб head's own temperature is ignored).
+  clamp 35–43, at most 1 °C per step. Hot water is not touched.
+
+Outage mode: all three grid phase voltages (data.json grid_phases) below 50 V on
+two fresh readings in a row. Then hot water OFF and heating target a flat 35 °C;
+if the battery (data.json soc) falls to 50 % or less, heating OFF too. When all
+phases are above 185 V on two fresh readings: heating back ON if this script
+turned it off, target straight back to the curve, hot water back ON only if it
+was on before the outage.
+
+Only runs anything when heating is on in heat mode and the data is fresh (30 min).
+State is kept in auto_heat_state.json and every decision in auto_heat_log.json
+(last 300); the workflow keeps both on branch "autoheat".
+AUTO_DRY_RUN=1: decide and log, send nothing, keep the state unchanged.
+"""
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+MIN_T, MAX_T = 35.0, 43.0
+MAX_AGE = 30 * 60
+CURVE_EVERY = 2 * 3600
+OUTAGE_T = 35.0
+SOC_OFF = 50.0
+RETRY_AFTER = 15 * 60
+OFF_V, ON_V = 50.0, 185.0
+STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
+DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
+
+
+def fetch(path, ref):
+    repo = os.environ.get("GITHUB_REPOSITORY", "imexed-source/Deye")
+    headers = {"Accept": "application/vnd.github+json"}
+    if os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/contents/{path}?ref={ref}", headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(base64.b64decode(json.load(r)["content"]))
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def base_by_outdoor(t):
+    if t >= 8:
+        return 35.0
+    if t >= 4:
+        return 37.0
+    if t >= 0:
+        return 39.0
+    if t >= -5:
+        return 41.0
+    return 43.0
+
+
+def room_temps(rooms):
+    """Temperatures of heated rooms (°C), one per device."""
+    out = []
+    for r in rooms:
+        name = (r.get("name") or "").lower()
+        if "сан" in name or "ванн" in name or r.get("online") is False:
+            continue
+        t = r.get("ext_sensor_temp") if r.get("ext_sensor_temp") is not None else r.get("temp")
+        if isinstance(t, (int, float)):
+            out.append(t)
+    return out
+
+
+def grid_class(data):
+    """'off' if all phases < 50 V, 'on' if all > 185 V, else None."""
+    volts = [p.get("v") for p in data.get("grid_phases") or []]
+    if len(volts) != 3 or not all(isinstance(v, (int, float)) for v in volts):
+        return None, volts
+    if all(v < OFF_V for v in volts):
+        return "off", volts
+    if all(v > ON_V for v in volts):
+        return "on", volts
+    return None, volts
+
+
+def curve(rooms_doc, current):
+    temps = room_temps(rooms_doc.get("rooms") or [])
+    if not temps:
+        return None, {}
+    avg, low = sum(temps) / len(temps), min(temps)
+    outdoor = rooms_doc.get("outdoor_c")
+    base = base_by_outdoor(outdoor) if isinstance(outdoor, (int, float)) else float(current)
+    want = base - (1 if avg > 22.3 else 0) + (1 if low < 20.5 else 0)
+    want = max(MIN_T, min(MAX_T, want))
+    return want, {"outdoor": outdoor, "rooms_avg": round(avg, 1), "rooms_min": round(low, 1),
+                  "base": base, "want": want}
+
+
+def tick(state, rooms_doc, data_doc, now):
+    """Return (changes to send, log entry, new state)."""
+    st = dict(state)
+    st.setdefault("mode", "normal")
+    entry = {"time": int(now), "mode": st["mode"]}
+    hp = data_doc.get("heat_pump") or {}
+    stamp = data_doc.get("updated")
+    data_age = now - (stamp or 0) / 1000
+
+    # 1. Outage detection: two fresh readings in a row (new data.json timestamps).
+    cls, volts = grid_class(data_doc) if data_age < 600 else (None, [])
+    entry["phases"] = volts
+    if stamp != st.get("last_stamp"):
+        st["last_stamp"] = stamp
+        st["streak_cls"], st["streak"] = (cls, st.get("streak", 0) + 1) if cls and cls == st.get("streak_cls") else (cls, 1 if cls else 0)
+    switched = None
+    if st["mode"] == "normal" and st.get("streak_cls") == "off" and st.get("streak", 0) >= 2:
+        st.update(mode="outage", outage_since=int(now), hw_before=hp.get("hot_water_on"),
+                  restore_hw=False, restore_heating=False, heating_off_by_auto=False, last_target=0)
+        switched = "outage_start"
+    elif st["mode"] == "outage" and st.get("streak_cls") == "on" and st.get("streak", 0) >= 2:
+        st.update(mode="normal", restore_hw=bool(st.get("hw_before")),
+                  restore_heating=bool(st.get("heating_off_by_auto")), heating_off_by_auto=False,
+                  last_target=0)
+        st.pop("outage_since", None)
+        switched = "outage_end"
+    if switched:
+        entry["event"] = switched
+        entry["mode"] = st["mode"]
+
+    # 2. Only act on fresh data with heating on in heat mode.
+    rooms_age = now - (rooms_doc.get("updated") or 0) / 1000
+    hp_age = now - (hp.get("updated") or 0) / 1000
+    current = hp.get("target_water_c")
+    if hp.get("stale") or hp_age > MAX_AGE or not isinstance(current, (int, float)):
+        return {}, {**entry, "skip": f"данные насоса устарели ({hp_age / 60:.0f} мин)"}, st
+    if now - st.get("last_fail", 0) < RETRY_AFTER:
+        return {}, {**entry, "skip": "пауза после неудачной команды"}, st
+    changes = {}
+
+    # 3. Hot water: off during an outage, back on after it only if it was on before.
+    if st["mode"] == "outage" and hp.get("hot_water_on") is True:
+        changes["hotwater"] = "off"
+    if st["mode"] == "normal" and st.get("restore_hw"):
+        if hp.get("hot_water_on") is not True:
+            changes["hotwater"] = "on"
+        else:
+            st["restore_hw"] = False
+
+    # 4. Heating.
+    heating_ok = hp.get("heating_on") is True and hp.get("mode") == "heat"
+    soc = data_doc.get("soc")
+    entry["soc"] = soc
+    if st["mode"] == "outage":
+        if isinstance(soc, (int, float)) and soc <= SOC_OFF and hp.get("heating_on") is True:
+            changes["heating"] = "off"
+            st["heating_off_by_auto"] = True
+            entry["event"] = entry.get("event") or "heating_off_low_battery"
+        elif heating_ok and current != OUTAGE_T:
+            changes["target"] = f"{OUTAGE_T:g}"
+    else:
+        if st.get("restore_heating"):
+            if hp.get("heating_on") is not True:
+                changes["heating"] = "on"
+                heating_ok = hp.get("mode") == "heat"
+            else:
+                st["restore_heating"] = False
+        if not heating_ok:
+            entry["note"] = "отопление выключено или не в режиме нагрева, уставку не трогаю"
+        elif rooms_doc.get("stale") or rooms_age > MAX_AGE:
+            entry["note"] = f"комнаты устарели ({rooms_age / 60:.0f} мин), уставку не трогаю"
+        elif now - st.get("last_target", 0) >= CURVE_EVERY:
+            want, info = curve(rooms_doc, current)
+            entry.update(info)
+            if want is not None:
+                new = want if switched else float(current) + max(-1.0, min(1.0, want - current))
+                st["last_target"] = int(now)
+                if new != current:
+                    changes["target"] = f"{new:g}"
+    entry["current"] = current
+    return changes, entry, st
+
+
+def send(changes):
+    env = {**os.environ, "AUX_SET_TARGET": changes.get("target", ""),
+           "AUX_SET_HOTWATER": changes.get("hotwater", ""),
+           "AUX_SET_HEATING": changes.get("heating", ""),
+           "AUX_SET_MODE": "", "AUX_WAIT_PHASES_V": ""}
+    return subprocess.run([sys.executable, "set_aux.py"], env=env).returncode
+
+
+def main():
+    now = time.time()
+    state = load(STATE, {})
+    try:
+        changes, entry, new_state = tick(state, fetch("rooms.json", "rooms"),
+                                         fetch("data.json", "data"), now)
+    except Exception as e:
+        changes, entry, new_state = {}, {"time": int(now), "skip": f"ошибка чтения: {type(e).__name__} {e}"[:200]}, state
+    if changes:
+        entry["send"] = changes
+        if DRY:
+            entry["result"] = "dry-run"
+        else:
+            rc = send(changes)
+            entry["result"] = "ok" if rc == 0 else f"set_aux exit {rc}"
+            if rc != 0:
+                new_state["last_fail"] = int(now)
+                new_state["last_target"] = state.get("last_target", 0)
+    print(json.dumps(entry, ensure_ascii=False))
+    # Log only what matters: events, sends and skips/notes that changed.
+    if not DRY:
+        with open(STATE, "w") as f:
+            json.dump(new_state, f, ensure_ascii=False)
+    if changes or entry.get("event") or DRY or "want" in entry:
+        log = (load(LOG, []) + [entry])[-300:]
+        with open(LOG, "w") as f:
+            json.dump(log, f, ensure_ascii=False, indent=0)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path and (changes or entry.get("event") or DRY):
+        with open(path, "a") as f:
+            f.write("```\n" + json.dumps(entry, ensure_ascii=False, indent=1) + "\n```\n")
+
+
+if __name__ == "__main__":
+    main()
