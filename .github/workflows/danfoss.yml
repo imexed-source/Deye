@@ -1,0 +1,66 @@
+name: danfoss-rooms
+# Room temperatures from the Danfoss Ally cloud (read only) -> rooms.json on branch "rooms".
+# Separate from deye-data on purpose: it doesn't touch data.json or the Deye/AUX scripts.
+# GitHub runs "schedule" jobs rarely, so one job works for almost an hour and reads every
+# 5 minutes; the next job starts hourly (cron) and also by itself when this one ends.
+# Until the DANFOSS_KEY / DANFOSS_SECRET secrets exist it does nothing and doesn't restart.
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: danfoss-rooms
+  cancel-in-progress: true
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Get previous rooms
+        run: git fetch -q --depth 1 origin rooms && git show FETCH_HEAD:rooms.json > rooms_prev.json || true
+      - name: Read and publish rooms.json every 5 minutes
+        id: loop
+        env:
+          DANFOSS_KEY: ${{ secrets.DANFOSS_KEY }}
+          DANFOSS_SECRET: ${{ secrets.DANFOSS_SECRET }}
+        run: |
+          ok=0
+          end=$((SECONDS + 3300))
+          while true; do
+            started=$SECONDS
+            set +e; python3 fetch_danfoss.py; rc=$?; set -e
+            if [ $rc -eq 3 ]; then
+              echo "configured=no" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ -f rooms.json ]; then
+              rm -rf out && mkdir out
+              cp rooms.json out/
+              (
+                cd out
+                git init -q -b rooms
+                git config user.name "deye-bot"
+                git config user.email "deye-bot@users.noreply.github.com"
+                git add rooms.json
+                git commit -q -m "update"
+                git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" rooms
+              ) && ok=$((ok + 1)) || echo "push failed"
+            fi
+            [ $SECONDS -ge $end ] && break
+            spent=$((SECONDS - started))
+            [ $spent -lt 300 ] && sleep $((300 - spent))
+          done
+          echo "configured=yes" >> "$GITHUB_OUTPUT"
+          [ $ok -gt 0 ]
+      - name: Start the next job
+        if: (success() || failure()) && steps.loop.outputs.configured != 'no'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run danfoss.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
