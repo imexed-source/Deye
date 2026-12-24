@@ -28,7 +28,9 @@ jobs:
           pip install -q aiohttp==3.* pycryptodome==3.* || true
           git init -q aux_lib && git -C aux_lib fetch -q --depth 1 https://github.com/maeek/ha-aux-cloud.git a276d416868238590ae626c159866890b58f458b && git -C aux_lib checkout -q FETCH_HEAD || echo "aux lib not available"
       - name: Get previous data
-        run: git fetch -q --depth 1 origin data && git show FETCH_HEAD:data.json > prev.json || true
+        run: |
+          git fetch -q --depth 1 origin data && git show FETCH_HEAD:data.json > prev.json || true
+          git show FETCH_HEAD:today.json > today.json 2>/dev/null || rm -f today.json
       - name: Fetch and publish data.json every 2 minutes
         env:
           DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}
@@ -40,20 +42,25 @@ jobs:
           AUX_REGION: ${{ secrets.AUX_REGION }}
         run: |
           ok=0
+          n=0
           end=$((SECONDS + 3300))
           while true; do
             started=$SECONDS
             if python3 fetch_deye.py; then
               python3 fetch_aux.py || echo "aux step failed"
+              # Grid import today and yesterday for the "Деньги за сеть" widget, every 5th round (about 10 minutes).
+              if [ $((n % 5)) -eq 0 ]; then python3 grid_today.py || echo "grid_today step failed"; fi
+              n=$((n + 1))
               rm -rf out && mkdir out
               cp data.json out/
+              [ -f today.json ] && cp today.json out/
               cp data.json prev.json
               (
                 cd out
                 git init -q -b data
                 git config user.name "deye-bot"
                 git config user.email "deye-bot@users.noreply.github.com"
-                git add data.json
+                git add .
                 git commit -q -m "update"
                 git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" data
               ) && ok=$((ok + 1)) || echo "push failed"
