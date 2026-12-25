@@ -2,11 +2,12 @@
 
 Borys asked for this on 25.12.2026: «если все фазы больше 200, то на заряд можно
 ставить 120 ампер», and then: «если заряд пойдет от 120 то полюбому фаза какая-то
-просядет. То ничего страшного». So:
+просядет. То ничего страшного». On 25.12 at 13:58 he asked «Давай 100 ампер зарядку
+поставь», so the lower value is 100 A (was 80). So:
 
-  80 A → 120 A when all three grid phases (data.json grid_phases) are above 200 V
+  100 A → 120 A when all three grid phases (data.json grid_phases) are above 200 V
            on two fresh readings in a row;
-  120 A → 80 A only when any phase falls below 185 V on two fresh readings in a row
+  120 A → 100 A only when any phase falls below 185 V on two fresh readings in a row
            (charging at 120 A may pull a phase a little under 200 V, that's fine).
            A power cut (phases near 0 V) also counts as below 185 V.
 
@@ -16,7 +17,8 @@ It is written with the Deye Cloud OpenAPI POST /order/battery/parameter/update
 followed with GET /order/{orderId} until the inverter reports it done (status 666).
 The API has no way to read the current Grid Charge Ampere back, so the last value
 this script set is kept in grid_charge_state.json (starts from 80 A, the value
-set by hand on 24.12.2026). A failed or unconfirmed command is tried again after
+set by hand on 24.12.2026). When the remembered value is neither 100 nor 120
+(for example 80 from before), 100 A is sent at once. A failed or unconfirmed command is tried again after
 15 minutes. Nothing is sent when data.json is older than 15 minutes or a phase
 voltage is missing.
 
@@ -34,7 +36,7 @@ import time
 import urllib.parse
 import urllib.request
 
-LOW_A, HIGH_A = 80, 120
+LOW_A, HIGH_A = 100, 120
 UP_V = 200.0        # all phases above this → 120 A
 DOWN_V = 185.0      # any phase below this → back to 80 A
 READINGS = 2        # fresh readings in a row needed for a change
@@ -78,6 +80,12 @@ def decide(state, data, now):
     st = dict(state)
     current = st.get("current", LOW_A)
     st["current"] = current
+    if current not in (LOW_A, HIGH_A):
+        failed_at = st.get("failed_at")
+        if failed_at and st.get("failed_value") == LOW_A and now - failed_at < RETRY_AFTER:
+            return st, None, f"waiting to retry {LOW_A} A"
+        st["streak"] = 0
+        return st, LOW_A, f"{current} A → {LOW_A} A (new lower value)"
     measured = data.get("measured")
     age = now - measured / 1000 if isinstance(measured, (int, float)) else None
     volts = phase_volts(data)
