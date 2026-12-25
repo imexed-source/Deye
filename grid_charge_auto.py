@@ -11,6 +11,10 @@ Borys asked for this on 25.12.2026: «если все фазы больше 200,
            (charging at 120 A may pull a phase a little under 200 V, that's fine).
            A power cut (phases near 0 V) also counts as below 185 V.
 
+HOLD: on 25.12 at 14:14 he asked «Поднимай до 140». While HOLD_A is set, the script
+keeps exactly that value (sends it once if the remembered value differs) and does not
+switch by phases. Set HOLD_A = None to go back to the 100/120 rule.
+
 The value is the inverter's "Grid Charge Ampere" (Deye Cloud web: Battery Setting).
 It is written with the Deye Cloud OpenAPI POST /order/battery/parameter/update
 (paramterType GRID_CHARGE_AMPERE) only when it has to change, and the command is
@@ -37,6 +41,7 @@ import urllib.parse
 import urllib.request
 
 LOW_A, HIGH_A = 100, 120
+HOLD_A = 140        # fixed value asked by Borys; None = automatic 100/120 by phases
 UP_V = 200.0        # all phases above this → 120 A
 DOWN_V = 185.0      # any phase below this → back to 80 A
 READINGS = 2        # fresh readings in a row needed for a change
@@ -80,6 +85,14 @@ def decide(state, data, now):
     st = dict(state)
     current = st.get("current", LOW_A)
     st["current"] = current
+    if HOLD_A is not None:
+        st["streak"] = 0
+        if current == HOLD_A:
+            return st, None, f"{HOLD_A} A held"
+        failed_at = st.get("failed_at")
+        if failed_at and st.get("failed_value") == HOLD_A and now - failed_at < RETRY_AFTER:
+            return st, None, f"waiting to retry {HOLD_A} A"
+        return st, HOLD_A, f"{current} A → {HOLD_A} A (held)"
     if current not in (LOW_A, HIGH_A):
         failed_at = st.get("failed_at")
         if failed_at and st.get("failed_value") == LOW_A and now - failed_at < RETRY_AFTER:

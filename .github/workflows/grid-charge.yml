@@ -1,6 +1,7 @@
 name: grid-charge
 # Deye "Grid Charge Ampere" by grid phase voltage (grid_charge_auto.py):
 # 120 A when all phases > 200 V, back to 100 A when any phase < 185 V (two readings in a row).
+# While HOLD_A is set in the script (140 A since 25.12), it just keeps that value.
 # One job works for almost an hour and checks every 3 minutes; the next job starts hourly
 # (cron) and also by itself when this one ends.
 # To stop: Actions → grid-charge → "..." → Disable workflow. The inverter keeps the last value.
