@@ -1,0 +1,74 @@
+name: grid-charge
+# Deye "Grid Charge Ampere" by grid phase voltage (grid_charge_auto.py):
+# 120 A when all phases > 200 V, back to 80 A when any phase < 185 V (two readings in a row).
+# One job works for almost an hour and checks every 3 minutes; the next job starts hourly
+# (cron) and also by itself when this one ends.
+# To stop: Actions → grid-charge → "..." → Disable workflow. The inverter keeps the last value.
+on:
+  schedule:
+    - cron: "53 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Только проверить решение, ничего не менять (один раз)"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: grid-charge
+  cancel-in-progress: true
+jobs:
+  auto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Get previous state
+        run: |
+          git fetch -q --depth 1 origin gridcharge || exit 0
+          git show FETCH_HEAD:grid_charge_state.json > grid_charge_state.json || true
+          git show FETCH_HEAD:grid_charge_log.json > grid_charge_log.json || true
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRID_CHARGE_DRY_RUN: "1"
+        run: python3 grid_charge_auto.py
+      - name: Check every 3 minutes
+        if: ${{ !inputs.dry_run }}
+        env:
+          DEYE_APP_ID: ${{ secrets.DEYE_APP_ID }}
+          DEYE_APP_SECRET: ${{ secrets.DEYE_APP_SECRET }}
+          DEYE_EMAIL: ${{ secrets.DEYE_EMAIL }}
+          DEYE_PASSWORD: ${{ secrets.DEYE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=$((SECONDS + 3300))
+          while true; do
+            started=$SECONDS
+            python3 grid_charge_auto.py || echo "tick failed"
+            rm -rf out && mkdir out
+            cp grid_charge_state.json out/ 2>/dev/null || true
+            cp grid_charge_log.json out/ 2>/dev/null || true
+            (
+              cd out
+              git init -q -b gridcharge
+              git config user.name "grid-charge-bot"
+              git config user.email "grid-charge-bot@users.noreply.github.com"
+              git add -A && git commit -q -m "update" && \
+              git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" gridcharge
+            ) || echo "push failed"
+            [ $SECONDS -ge $end ] && break
+            spent=$((SECONDS - started))
+            [ $spent -lt 180 ] && sleep $((180 - spent))
+          done
+      - name: Start the next job
+        if: ${{ !inputs.dry_run && (success() || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run grid-charge.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
