@@ -11,7 +11,7 @@ Borys asked for this on 25.12.2026: «если все фазы больше 200,
            (charging at 120 A may pull a phase a little under 200 V, that's fine).
            A power cut (phases near 0 V) also counts as below 185 V.
 
-HOLD: on 25.12 at 14:14 he asked «Поднимай до 140», at 14:30 «подними может до 150» (now 150). While HOLD_A is set, the script
+HOLD: on 25.12 at 14:14 he asked «Поднимай до 140», at 14:30 «подними может до 150» (now 150), at 14:32 «Давай 140 пусть будет» (now 140). While HOLD_A is set, the script
 keeps exactly that value (sends it once if the remembered value differs) and does not
 switch by phases. Set HOLD_A = None to go back to the 100/120 rule.
 
@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 
 LOW_A, HIGH_A = 100, 120
-HOLD_A = 150        # fixed value asked by Borys; None = automatic 100/120 by phases
+HOLD_A = 140        # fixed value asked by Borys; None = automatic 100/120 by phases
 UP_V = 200.0        # all phases above this → 120 A
 DOWN_V = 185.0      # any phase below this → back to 80 A
 READINGS = 2        # fresh readings in a row needed for a change
