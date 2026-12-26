@@ -469,7 +469,9 @@ def main():
             summary(f"**Сейчас:** {show(read(dev, spec(dev)))}")
         elif cmd == "read":
             dev = floor_id()
-            summary(f"**Сейчас:** {show(read(dev, spec(dev)))}")
+            f = read(dev, spec(dev))
+            summary(f"**Сейчас:** {show(f)}")
+            print("raw:", json.dumps(f["raw"], ensure_ascii=False))
         elif cmd == "set":
             power = arg("FLOOR_SET_POWER")
             if power and power not in ("on", "off"):
