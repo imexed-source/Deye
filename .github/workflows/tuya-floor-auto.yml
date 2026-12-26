@@ -1,0 +1,70 @@
+name: tuya-floor-auto
+# Warm floor in the tambour (Tuya): OFF when the grid goes down, back ON when it
+# returns (only if it was on before), never touches the temperature. Also publishes
+# floor.json on branch "floor". One job checks every 3 minutes for almost an hour;
+# the next starts hourly (cron) and also by itself when this one ends.
+# Does nothing until the TUYA_ACCESS_ID / TUYA_ACCESS_SECRET secrets exist.
+# To stop: Actions → tuya-floor-auto → "..." → Disable workflow.
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: tuya-floor-auto
+  cancel-in-progress: true
+jobs:
+  auto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      HAS_KEYS: ${{ secrets.TUYA_ACCESS_ID != '' && secrets.TUYA_ACCESS_SECRET != '' }}
+    steps:
+      - name: No Tuya keys yet
+        if: ${{ env.HAS_KEYS != 'true' }}
+        run: echo "Нет секретов TUYA_ACCESS_ID / TUYA_ACCESS_SECRET, ничего не делаю." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: ${{ env.HAS_KEYS == 'true' }}
+      - uses: actions/setup-python@v5
+        if: ${{ env.HAS_KEYS == 'true' }}
+        with:
+          python-version: "3.13"
+      - name: Get previous state
+        if: ${{ env.HAS_KEYS == 'true' }}
+        run: |
+          git fetch -q --depth 1 origin floor || exit 0
+          for f in floor_state.json floor_log.json floor.json; do git show FETCH_HEAD:$f > $f || rm -f $f; done
+      - name: Check every 3 minutes
+        if: ${{ env.HAS_KEYS == 'true' }}
+        env:
+          TUYA_ACCESS_ID: ${{ secrets.TUYA_ACCESS_ID }}
+          TUYA_ACCESS_SECRET: ${{ secrets.TUYA_ACCESS_SECRET }}
+          TUYA_REGION: ${{ secrets.TUYA_REGION }}
+          TUYA_FLOOR_DEVICE_ID: ${{ secrets.TUYA_FLOOR_DEVICE_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=$((SECONDS + 3300))
+          while true; do
+            started=$SECONDS
+            python3 tuya_floor.py auto || echo "tick failed"
+            rm -rf out && mkdir out
+            for f in floor_state.json floor_log.json floor.json; do cp $f out/ 2>/dev/null || true; done
+            (
+              cd out
+              git init -q -b floor
+              git config user.name "floor-bot"
+              git config user.email "floor-bot@users.noreply.github.com"
+              git add -A && git commit -q -m "update" && \
+              git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" floor
+            ) || echo "push failed"
+            [ $SECONDS -ge $end ] && break
+            spent=$((SECONDS - started))
+            [ $spent -lt 180 ] && sleep $((180 - spent))
+          done
+      - name: Start the next job
+        if: ${{ env.HAS_KEYS == 'true' && (success() || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run tuya-floor-auto.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"

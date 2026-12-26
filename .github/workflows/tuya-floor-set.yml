@@ -1,0 +1,44 @@
+name: tuya-floor-set
+# Warm floor in the tambour (Tuya): read it, list devices, or change it.
+# Runs only when started by hand (Actions → tuya-floor-set → Run workflow) or by
+# Claude on Borys's word. Never scheduled.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "read = прочитать, discover = найти устройство, set = изменить"
+        type: choice
+        options: [read, discover, set]
+        default: read
+      power:
+        description: "Пол (для set)"
+        type: choice
+        options: [unchanged, "on", "off"]
+        default: unchanged
+      target:
+        description: "Уставка температуры, °C (для set, пусто = не менять)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: tuya-floor-set
+  cancel-in-progress: false
+jobs:
+  floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Floor
+        env:
+          TUYA_ACCESS_ID: ${{ secrets.TUYA_ACCESS_ID }}
+          TUYA_ACCESS_SECRET: ${{ secrets.TUYA_ACCESS_SECRET }}
+          TUYA_REGION: ${{ secrets.TUYA_REGION }}
+          TUYA_FLOOR_DEVICE_ID: ${{ secrets.TUYA_FLOOR_DEVICE_ID }}
+          FLOOR_SET_POWER: ${{ inputs.power }}
+          FLOOR_SET_TARGET: ${{ inputs.target }}
+        run: python3 tuya_floor.py "${{ inputs.action }}"
