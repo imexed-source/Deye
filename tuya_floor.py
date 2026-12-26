@@ -9,6 +9,7 @@ One script, four commands (first argument):
   set       change the floor: FLOOR_SET_POWER (on | off) and/or
             FLOOR_SET_TARGET (°C). Sends only what differs, reads the floor
             again and fails unless it now reports the new values.
+            FLOOR_SET_MODE (as the device lists it, e.g. hot | cold).
             Run only by the tuya-floor-set workflow, on Borys's word.
   auto      one tick of the outage rule Borys asked for on 26.12:
             «Чтобы при отключении света он выключался. А при включении включался».
@@ -256,8 +257,8 @@ def command(device_id, cmds):
                    {"properties": json.dumps(cmds)})
 
 
-def set_floor(device_id, power=None, target=None):
-    """Change power and/or target, read back, return (before, after). Raises on failure."""
+def set_floor(device_id, power=None, target=None, mode=None):
+    """Change power, target and/or mode, read back, return (before, after). Raises on failure."""
     sp = spec(device_id)
     before = read(device_id, sp)
     if not before.get("online"):
@@ -284,6 +285,14 @@ def set_floor(device_id, power=None, target=None):
             raise TuyaError(f"уставка {target:g} °C не кратна шагу устройства")
         if before["raw"].get(c["target"]) != raw:
             cmds[c["target"]] = raw
+    if mode is not None:
+        if not c["mode"]:
+            raise TuyaError("у устройства нет кода режима")
+        allowed = (sp.get(c["mode"]) or {}).get("range") or []
+        if allowed and mode not in allowed:
+            raise TuyaError(f"режим «{mode}»: устройство знает только {', '.join(allowed)}")
+        if before["raw"].get(c["mode"]) != mode:
+            cmds[c["mode"]] = mode
     if not cmds:
         return before, before, {}
     print("sending:", cmds)
@@ -471,11 +480,12 @@ def main():
                     target = float(target)
                 except ValueError:
                     sys.exit(f"уставка «{target}» не число")
-            if not power and target == "":
-                sys.exit("ничего не задано: укажи питание или уставку")
+            mode = arg("FLOOR_SET_MODE") or None
+            if not power and target == "" and not mode:
+                sys.exit("ничего не задано: укажи питание, уставку или режим")
             dev = floor_id()
             before, after, sent = set_floor(dev, power={"on": True, "off": False}.get(power),
-                                            target=target if target != "" else None)
+                                            target=target if target != "" else None, mode=mode)
             summary(f"**До:** {show(before)}")
             summary(f"**После:** {show(after)}")
             summary("Готово, пол принял изменения." if sent else "Пол уже в нужном состоянии, команду не отправлял.")
