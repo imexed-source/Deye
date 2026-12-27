@@ -166,6 +166,8 @@ def main():
             data = http("GET", "/ally/devices", {"Authorization": f"Bearer {tok}",
                                                  "Accept": "application/json"})
         devices = data.get("result") or []
+        # Raw list for danfoss_ext.py in the same job (never published).
+        save("danfoss_devices.json", {"at": time.time(), "devices": devices})
         rooms = [describe(d) for d in devices]
         # Gateways and controllers have no room temperature: keep only rooms.
         rooms = [r for r in rooms if "temp" in r or "setpoint" in r]

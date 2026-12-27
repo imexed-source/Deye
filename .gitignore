@@ -1,1 +1,4 @@
 __pycache__/
+danfoss_devices.json
+danfoss_ext_state.json
+danfoss_token.json

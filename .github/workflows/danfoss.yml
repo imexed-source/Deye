@@ -1,5 +1,7 @@
 name: danfoss-rooms
-# Room temperatures from the Danfoss Ally cloud (read only) -> rooms.json on branch "rooms".
+# Room temperatures from the Danfoss Ally cloud -> rooms.json on branch "rooms".
+# Also feeds the room-sensor reading to the heads listed in danfoss_ext.json (danfoss_ext.py);
+# that is the only thing it writes to the thermostats.
 # Separate from deye-data on purpose: it doesn't touch data.json or the Deye/AUX scripts.
 # GitHub runs "schedule" jobs rarely, so one job works for almost an hour and reads every
 # 5 minutes; the next job starts hourly (cron) and also by itself when this one ends.
@@ -40,6 +42,8 @@ jobs:
               echo "configured=no" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # Heads in danfoss_ext.json regulate by their room sensor (Borys, 27.12).
+            python3 danfoss_ext.py || echo "ext: some pair failed"
             if [ -f rooms.json ]; then
               rm -rf out && mkdir out
               cp rooms.json out/
