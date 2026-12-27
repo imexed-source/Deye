@@ -1,0 +1,38 @@
+name: danfoss-ext
+# Manual check of the heads that regulate by their room sensor (danfoss_ext.json):
+# read = print the pairs, send = send the room reading now, then read again after 3 minutes.
+# The regular sending runs inside danfoss-rooms (danfoss.yml) every 5 minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "read = прочитать, send = отправить сейчас"
+        type: choice
+        options: [read, send]
+        default: read
+permissions:
+  contents: read
+concurrency:
+  group: danfoss-ext
+  cancel-in-progress: false
+jobs:
+  ext:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Heads by room sensor
+        env:
+          DANFOSS_KEY: ${{ secrets.DANFOSS_KEY }}
+          DANFOSS_SECRET: ${{ secrets.DANFOSS_SECRET }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          if [ "$ACTION" = "send" ]; then
+            python3 danfoss_ext.py --force || true
+            sleep 180
+            rm -f danfoss_devices.json
+          fi
+          python3 danfoss_ext.py --read
