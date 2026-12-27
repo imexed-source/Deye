@@ -3,9 +3,6 @@ name: danfoss-ext
 # read = print the pairs, send = send the room reading now, then read again after 3 minutes.
 # The regular sending runs inside danfoss-rooms (danfoss.yml) every 5 minutes.
 on:
-  push:
-    branches: [claude/project-thread-ap1zu2]
-    paths: [.github/workflows/danfoss-ext.yml, danfoss_ext.py, danfoss_ext.json]
   workflow_dispatch:
     inputs:
       action:
@@ -31,7 +28,7 @@ jobs:
         env:
           DANFOSS_KEY: ${{ secrets.DANFOSS_KEY }}
           DANFOSS_SECRET: ${{ secrets.DANFOSS_SECRET }}
-          ACTION: ${{ inputs.action || 'send' }}
+          ACTION: ${{ inputs.action }}
         run: |
           if [ "$ACTION" = "send" ]; then
             python3 danfoss_ext.py --force || true
