@@ -1,21 +1,18 @@
 """Grid charge current for the Deye inverter by grid phase voltage.
 
-Only on 29.12.2026 (Kyiv time; Borys: «Только сегодня»), rule from 10:34, Borys:
-«Понизь может заряд на 50 ампер. А как будет 180 то повысь до 80 и потом после 185
-повысь до 100». On every other day the 25.12 rule holds: 100 A, and 120 A when the
-lowest phase is above 200 V, back to 100 A when it falls below 185 V.
-The 120 A step from 25.12 stays
-(«если все фазы больше 200, то на заряд можно ставить 120 ампер», and a sag while
-charging at 120 is fine). Steps by the lowest of the three grid phases
-(data.json grid_phases):
+Rule since 29.12.2026 22:12, permanent, Borys: «Поставь тогда заряд от 50 ампер
+сначала и после 180 как будет ставь 80 ампер и как только будет 190 ставь 100 ампера и
+так на постоянную». The 120 A step from 25.12 stays («если все фазы больше 200, то на
+заряд можно ставить 120 ампер», and a sag while charging at 120 is fine). Steps by the
+lowest of the three grid phases (data.json grid_phases):
 
-  29.12 only (from 11:41 the floor is 80 A, Borys: «Поднимаю заряд до 80 ампер»;
-  before that it was 50 A below 180 V):
-  185 V and below → 80 A
-  above 185 V     → 100 A
+  below 180 V     → 50 A
+  180 V and up    → 80 A
+  190 V and up    → 100 A
   above 200 V     → 120 A
   while at 120 A it stays 120 A until the lowest phase falls below 185 V
-  (then it goes to 80 A on 29.12, 100 A on other days).
+  (then it goes to 80 A or 50 A by the same steps). A power cut counts as below 180 V.
+  (Earlier: 25.12 100/120 only; 29.12 daytime 50/80/100/120 with 185 V, then 80 A floor.)
 
 A change needs two fresh readings in a row that point to the same new value.
 Right after this rule was put in (RULE in grid_charge_state.json differs), the value
@@ -49,31 +46,19 @@ import urllib.request
 
 LOW_A, HIGH_A = 50, 120
 HOLD_A = None       # fixed value asked by Borys; None = automatic steps by phases
-RULE = "2026-12-29"  # bump when the steps change: the new value is then sent at once
+RULE = "2026-12-29b"  # bump when the steps change: the new value is then sent at once
 HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
 
 
-STEPS_DAYS = ("2026-12-29",)  # Kyiv dates with the 50/80/100/120 steps («Только сегодня»)
-
-
-def kyiv_date(now):
-    try:
-        from zoneinfo import ZoneInfo
-        import datetime
-        return datetime.datetime.fromtimestamp(now, ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%d")
-    except Exception:
-        return time.strftime("%Y-%m-%d", time.gmtime(now + 2 * 3600))
-
-
 def step_for(min_v, now=None):
-    """Amps for the lowest phase voltage (Borys, 29.12 and 25.12)."""
+    """Amps for the lowest phase voltage (Borys, 29.12 22:12, permanent; 120 A from 25.12)."""
     if min_v > 200.0:
         return 120
-    if now is not None and kyiv_date(now) not in STEPS_DAYS:
+    if min_v >= 190.0:
         return 100
-    if min_v > 185.0:
-        return 100
-    return 80  # 29.12 11:41 «Поднимаю заряд до 80 ампер»: 80 A floor for the rest of the day
+    if min_v >= 180.0:
+        return 80
+    return 50
 
 
 READINGS = 2        # fresh readings in a row needed for a change
