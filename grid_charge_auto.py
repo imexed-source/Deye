@@ -9,13 +9,13 @@ The 120 A step from 25.12 stays
 charging at 120 is fine). Steps by the lowest of the three grid phases
 (data.json grid_phases):
 
-  29.12 only:
-  below 180 V     → 50 A
-  180 V and up    → 80 A
+  29.12 only (from 11:41 the floor is 80 A, Borys: «Поднимаю заряд до 80 ампер»;
+  before that it was 50 A below 180 V):
+  185 V and below → 80 A
   above 185 V     → 100 A
   above 200 V     → 120 A
   while at 120 A it stays 120 A until the lowest phase falls below 185 V
-  (then it goes to 80 A or 50 A by the same steps). A power cut counts as below 180 V.
+  (then it goes to 80 A on 29.12, 100 A on other days).
 
 A change needs two fresh readings in a row that point to the same new value.
 Right after this rule was put in (RULE in grid_charge_state.json differs), the value
@@ -73,9 +73,7 @@ def step_for(min_v, now=None):
         return 100
     if min_v > 185.0:
         return 100
-    if min_v >= 180.0:
-        return 80
-    return 50
+    return 80  # 29.12 11:41 «Поднимаю заряд до 80 ампер»: 80 A floor for the rest of the day
 
 
 READINGS = 2        # fresh readings in a row needed for a change
