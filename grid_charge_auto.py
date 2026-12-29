@@ -1,11 +1,15 @@
 """Grid charge current for the Deye inverter by grid phase voltage.
 
-Rule since 29.12.2026 10:34, Borys: «Понизь может заряд на 50 ампер. А как будет 180
-то повысь до 80 и потом после 185 повысь до 100». The 120 A step from 25.12 stays
+Only on 29.12.2026 (Kyiv time; Borys: «Только сегодня»), rule from 10:34, Borys:
+«Понизь может заряд на 50 ампер. А как будет 180 то повысь до 80 и потом после 185
+повысь до 100». On every other day the 25.12 rule holds: 100 A, and 120 A when the
+lowest phase is above 200 V, back to 100 A when it falls below 185 V.
+The 120 A step from 25.12 stays
 («если все фазы больше 200, то на заряд можно ставить 120 ампер», and a sag while
 charging at 120 is fine). Steps by the lowest of the three grid phases
 (data.json grid_phases):
 
+  29.12 only:
   below 180 V     → 50 A
   180 V and up    → 80 A
   above 185 V     → 100 A
@@ -49,10 +53,24 @@ RULE = "2026-12-29"  # bump when the steps change: the new value is then sent at
 HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
 
 
-def step_for(min_v):
+STEPS_DAYS = ("2026-12-29",)  # Kyiv dates with the 50/80/100/120 steps («Только сегодня»)
+
+
+def kyiv_date(now):
+    try:
+        from zoneinfo import ZoneInfo
+        import datetime
+        return datetime.datetime.fromtimestamp(now, ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%d")
+    except Exception:
+        return time.strftime("%Y-%m-%d", time.gmtime(now + 2 * 3600))
+
+
+def step_for(min_v, now=None):
     """Amps for the lowest phase voltage (Borys, 29.12 and 25.12)."""
     if min_v > 200.0:
         return 120
+    if now is not None and kyiv_date(now) not in STEPS_DAYS:
+        return 100
     if min_v > 185.0:
         return 100
     if min_v >= 180.0:
@@ -123,7 +141,7 @@ def decide(state, data, now):
     st["last_measured"] = measured
 
     lowest = min(volts)
-    target = step_for(lowest)
+    target = step_for(lowest, now)
     if current == HIGH_A and lowest >= HIGH_KEEP_V:
         target = HIGH_A
     if st.get("rule") != RULE:
