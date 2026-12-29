@@ -35,6 +35,13 @@ phases are above 185 V on two fresh readings: heating back ON if this script
 turned it off, target straight back to the curve, hot water back ON only if it
 was on before the outage.
 
+Days with heating off for the whole outage: Borys, 29.12: «сегодня света вообще не
+будет практически. Давай может отопление отключим?… включим как дадут свет и фазы
+выровняются». On a date in HEAT_OFF_DAYS (Kyiv time) an outage turns heating OFF at
+any battery level and keeps it off until all phases are above 185 V on two fresh
+readings; then heating comes back ON and the curve resumes. Hot water as usual.
+The date list lapses by itself.
+
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
 State is kept in auto_heat_state.json and every decision in auto_heat_log.json
 (last 300); the workflow keeps both on branch "autoheat".
@@ -42,6 +49,7 @@ AUTO_DRY_RUN=1: decide and log, send nothing, keep the state unchanged.
 """
 
 import base64
+import datetime
 import json
 import os
 import subprocess
@@ -70,6 +78,7 @@ WATCHED = ("гостиная", "кухня", "детская", "спальня",
 SOC_OFF = 50.0
 RETRY_AFTER = 15 * 60
 OFF_V, ON_V = 50.0, 185.0
+HEAT_OFF_DAYS = ("2026-12-29",)  # Kyiv dates: heating off for the whole outage
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
@@ -225,6 +234,16 @@ def fetch_schedule():
         return json.load(r)
 
 
+def heat_off_day(now):
+    """True on a Kyiv date in HEAT_OFF_DAYS."""
+    try:
+        from zoneinfo import ZoneInfo
+        day = datetime.datetime.fromtimestamp(now, ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%d")
+    except Exception:
+        day = time.strftime("%Y-%m-%d", time.gmtime(now + 2 * 3600))  # Kyiv winter time
+    return day in HEAT_OFF_DAYS
+
+
 def grid_class(data):
     """'off' if all phases < 50 V, 'on' if all > 185 V, else None."""
     volts = [p.get("v") for p in data.get("grid_phases") or []]
@@ -313,7 +332,14 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         limit, why_limit = (soc_limit(now, schedule, st.get("sag_since"))
                             if hp.get("heating_on") is True else (SOC_OFF, ""))
         entry["soc_off"], entry["soc_off_why"] = limit, why_limit
-        if isinstance(soc, (int, float)) and soc <= limit and hp.get("heating_on") is True:
+        if heat_off_day(now):
+            # Heating off for the whole outage today; marked so it comes back on with the grid.
+            entry["heat_off_day"] = True
+            st["heating_off_by_auto"] = True
+            if hp.get("heating_on") is True:
+                changes["heating"] = "off"
+                entry["event"] = entry.get("event") or "heating_off_for_day"
+        elif isinstance(soc, (int, float)) and soc <= limit and hp.get("heating_on") is True:
             changes["heating"] = "off"
             st["heating_off_by_auto"] = True
             entry["event"] = entry.get("event") or "heating_off_low_battery"
