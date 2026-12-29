@@ -1,30 +1,33 @@
 """Grid charge current for the Deye inverter by grid phase voltage.
 
-Borys asked for this on 25.12.2026: «если все фазы больше 200, то на заряд можно
-ставить 120 ампер», and then: «если заряд пойдет от 120 то полюбому фаза какая-то
-просядет. То ничего страшного». On 25.12 at 13:58 he asked «Давай 100 ампер зарядку
-поставь», so the lower value is 100 A (was 80). So:
+Rule since 29.12.2026 10:34, Borys: «Понизь может заряд на 50 ампер. А как будет 180
+то повысь до 80 и потом после 185 повысь до 100». The 120 A step from 25.12 stays
+(«если все фазы больше 200, то на заряд можно ставить 120 ампер», and a sag while
+charging at 120 is fine). Steps by the lowest of the three grid phases
+(data.json grid_phases):
 
-  100 A → 120 A when all three grid phases (data.json grid_phases) are above 200 V
-           on two fresh readings in a row;
-  120 A → 100 A only when any phase falls below 185 V on two fresh readings in a row
-           (charging at 120 A may pull a phase a little under 200 V, that's fine).
-           A power cut (phases near 0 V) also counts as below 185 V.
+  below 180 V     → 50 A
+  180 V and up    → 80 A
+  above 185 V     → 100 A
+  above 200 V     → 120 A
+  while at 120 A it stays 120 A until the lowest phase falls below 185 V
+  (then it goes to 80 A or 50 A by the same steps). A power cut counts as below 180 V.
 
-HOLD: on 25.12 at 14:14 he asked «Поднимай до 140», at 14:30 «подними может до 150» (now 150), at 14:32 «Давай 140 пусть будет» (now 140), at 20:35 «Сделай чтобы заряд 100 ампер был» (now 100), and at 20:35 «И автоматику дальше продолжай»: hold off, 100/120 rule back. While HOLD_A is set, the script
-keeps exactly that value (sends it once if the remembered value differs) and does not
-switch by phases. Set HOLD_A = None to go back to the 100/120 rule.
+A change needs two fresh readings in a row that point to the same new value.
+Right after this rule was put in (RULE in grid_charge_state.json differs), the value
+for the current phases is sent at once, without waiting for a second reading.
+
+HOLD_A: a fixed value (used on 25.12: 140 A, 150 A, 100 A). While it is set the script
+keeps exactly that value and does not switch by phases. None = the steps above.
 
 The value is the inverter's "Grid Charge Ampere" (Deye Cloud web: Battery Setting).
 It is written with the Deye Cloud OpenAPI POST /order/battery/parameter/update
 (paramterType GRID_CHARGE_AMPERE) only when it has to change, and the command is
 followed with GET /order/{orderId} until the inverter reports it done (status 666).
 The API has no way to read the current Grid Charge Ampere back, so the last value
-this script set is kept in grid_charge_state.json (starts from 80 A, the value
-set by hand on 24.12.2026). When the remembered value is neither 100 nor 120
-(for example 80 from before), 100 A is sent at once. A failed or unconfirmed command is tried again after
-15 minutes. Nothing is sent when data.json is older than 15 minutes or a phase
-voltage is missing.
+this script set is kept in grid_charge_state.json. A failed or unconfirmed command
+is tried again after 15 minutes. Nothing is sent by the steps when data.json is
+older than 15 minutes or a phase voltage is missing.
 
 The grid-charge workflow calls this every 3 minutes; one call = one tick. State and
 the last 300 decisions (grid_charge_log.json) are kept on branch "gridcharge".
@@ -40,10 +43,23 @@ import time
 import urllib.parse
 import urllib.request
 
-LOW_A, HIGH_A = 100, 120
-HOLD_A = None       # fixed value asked by Borys; None = automatic 100/120 by phases
-UP_V = 200.0        # all phases above this → 120 A
-DOWN_V = 185.0      # any phase below this → back to 80 A
+LOW_A, HIGH_A = 50, 120
+HOLD_A = None       # fixed value asked by Borys; None = automatic steps by phases
+RULE = "2026-12-29"  # bump when the steps change: the new value is then sent at once
+HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
+
+
+def step_for(min_v):
+    """Amps for the lowest phase voltage (Borys, 29.12 and 25.12)."""
+    if min_v > 200.0:
+        return 120
+    if min_v > 185.0:
+        return 100
+    if min_v >= 180.0:
+        return 80
+    return 50
+
+
 READINGS = 2        # fresh readings in a row needed for a change
 MAX_AGE = 15 * 60
 RETRY_AFTER = 15 * 60
@@ -93,12 +109,6 @@ def decide(state, data, now):
         if failed_at and st.get("failed_value") == HOLD_A and now - failed_at < RETRY_AFTER:
             return st, None, f"waiting to retry {HOLD_A} A"
         return st, HOLD_A, f"{current} A → {HOLD_A} A (held)"
-    if current not in (LOW_A, HIGH_A):
-        failed_at = st.get("failed_at")
-        if failed_at and st.get("failed_value") == LOW_A and now - failed_at < RETRY_AFTER:
-            return st, None, f"waiting to retry {LOW_A} A"
-        st["streak"] = 0
-        return st, LOW_A, f"{current} A → {LOW_A} A (new lower value)"
     measured = data.get("measured")
     age = now - measured / 1000 if isinstance(measured, (int, float)) else None
     volts = phase_volts(data)
@@ -112,15 +122,25 @@ def decide(state, data, now):
         return st, None, "no new reading"
     st["last_measured"] = measured
 
-    if current == LOW_A:
-        hit = all(v > UP_V for v in volts)
+    lowest = min(volts)
+    target = step_for(lowest)
+    if current == HIGH_A and lowest >= HIGH_KEEP_V:
         target = HIGH_A
-    else:
-        hit = any(v < DOWN_V for v in volts)
-        target = LOW_A
-    st["streak"] = st.get("streak", 0) + 1 if hit else 0
+    if st.get("rule") != RULE:
+        st["rule"] = RULE
+        st["streak"] = 0
+        st.pop("pending", None)
+        if target == current:
+            return st, None, f"{current} A kept (new rule, lowest {lowest:.0f} V)"
+        return st, target, f"{current} A → {target} A (new rule, lowest {lowest:.0f} V)"
+    if target == current:
+        st["streak"] = 0
+        st.pop("pending", None)
+        return st, None, f"{current} A kept"
+    st["streak"] = st.get("streak", 0) + 1 if st.get("pending") == target else 1
+    st["pending"] = target
     if st["streak"] < READINGS:
-        return st, None, f"{current} A kept (streak {st['streak']}/{READINGS})"
+        return st, None, f"{current} A kept (→ {target} A {st['streak']}/{READINGS})"
     failed_at = st.get("failed_at")
     if failed_at and st.get("failed_value") == target and now - failed_at < RETRY_AFTER:
         return st, None, f"waiting to retry {target} A"
