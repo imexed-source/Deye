@@ -41,6 +41,15 @@ True, heating is kept OFF in every mode (turned off if someone or something turn
 it on) and is never switched back on, not even when the grid returns. Hot water
 and everything else work as usual. Set it to False only on Borys's word.
 
+One boiler heat: Borys, 29.12 22:28: «Только возможно бойлер. Если будут батареи
+минимум 75% заряжены и минимум 185 фазы… Это единоразово». While BOILER_ONCE is
+True the usual hot-water rules are off and hot water follows only this: once the
+battery (data.json soc) is 75 % or more and all three phases are 185 V or more on
+two fresh readings, hot water ON. When the tank reaches its setpoint (within 2 °C)
+or after 4 hours of heating, hot water OFF and it stays off ("done"). If the battery
+or a phase drops below the limit while heating, hot water OFF; it resumes when the
+conditions are back (not sooner than 15 minutes later) until the tank is heated.
+
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
 State is kept in auto_heat_state.json and every decision in auto_heat_log.json
 (last 300); the workflow keeps both on branch "autoheat".
@@ -76,6 +85,10 @@ WATCHED = ("гостиная", "кухня", "детская", "спальня",
 SOC_OFF = 50.0
 RETRY_AFTER = 15 * 60
 OFF_V, ON_V = 50.0, 185.0
+BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % and phases ≥ 185 V
+BOILER_SOC, BOILER_V = 75.0, 185.0
+BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
+BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
@@ -257,6 +270,49 @@ def curve(rooms_doc, current):
                   "base": base, "want": want}
 
 
+def boiler_once(st, hp, data_doc, changes, entry, now):
+    """One-time boiler heat at SOC ≥ 75 % and all phases ≥ 185 V (two fresh readings)."""
+    st["restore_hw"] = False
+    status = st.get("boiler", "waiting")
+    entry["boiler"] = status
+    hw = hp.get("hot_water_on")
+    soc = data_doc.get("soc")
+    volts = [p.get("v") for p in data_doc.get("grid_phases") or []]
+    good_now = (isinstance(soc, (int, float)) and soc >= BOILER_SOC and len(volts) == 3
+                and all(isinstance(v, (int, float)) and v >= BOILER_V for v in volts))
+    if data_doc.get("updated") != st.get("boiler_stamp"):
+        st["boiler_stamp"] = data_doc.get("updated")
+        st["boiler_ok"] = st.get("boiler_ok", 0) + 1 if good_now else 0
+    tank, target = hp.get("tank_c"), hp.get("hot_water_target_c")
+    entry["tank"] = tank
+    if status == "heating":
+        if hw is True:
+            st["boiler_heated"] = st.get("boiler_heated", 0) + max(0, now - st.get("boiler_tick", now))
+        st["boiler_tick"] = int(now)
+        heated = isinstance(tank, (int, float)) and isinstance(target, (int, float)) and tank >= target - 2
+        if heated or st.get("boiler_heated", 0) >= BOILER_MAX:
+            st.update(boiler="done", boiler_done=int(now))
+            entry["event"] = entry.get("event") or ("boiler_heated" if heated else "boiler_timeout")
+            if hw is not False:
+                changes["hotwater"] = "off"
+        elif not good_now:
+            st.update(boiler="waiting", boiler_paused=int(now))
+            entry["event"] = entry.get("event") or "boiler_paused"
+            if hw is not False:
+                changes["hotwater"] = "off"
+        elif hw is False and now - st.get("boiler_started", 0) > 10 * 60:
+            changes["hotwater"] = "on"   # the on command didn't stick; send it again
+        return
+    if (status == "waiting" and st.get("boiler_ok", 0) >= 2 and good_now
+            and now - st.get("boiler_paused", 0) >= BOILER_RESUME):
+        st.update(boiler="heating", boiler_tick=int(now), boiler_started=int(now))
+        entry["event"] = entry.get("event") or "boiler_on"
+        if hw is not True:
+            changes["hotwater"] = "on"
+    elif st["mode"] == "outage" and hw is True:
+        changes["hotwater"] = "off"   # usual outage rule
+
+
 def hold_heating_off(st, hp, changes, entry):
     """Keep heating off until Borys says otherwise; never mark it for restore."""
     entry["hold_off"] = True
@@ -309,9 +365,11 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
     changes = {}
 
     # 3. Hot water: off during an outage, back on after it only if it was on before.
-    if st["mode"] == "outage" and hp.get("hot_water_on") is True:
+    if BOILER_ONCE:
+        boiler_once(st, hp, data_doc, changes, entry, now)
+    elif st["mode"] == "outage" and hp.get("hot_water_on") is True:
         changes["hotwater"] = "off"
-    if st["mode"] == "normal" and st.get("restore_hw"):
+    if not BOILER_ONCE and st["mode"] == "normal" and st.get("restore_hw"):
         if hp.get("hot_water_on") is not True:
             changes["hotwater"] = "on"
         else:
