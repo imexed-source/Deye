@@ -12,6 +12,7 @@ lowest of the three grid phases (data.json grid_phases):
   above 200 V     → 120 A
   while at 120 A it stays 120 A until the lowest phase falls below 185 V
   (then it goes to 80 A or 50 A by the same steps). A power cut counts as below 180 V.
+  One-off on 30.12 (BOOST_ID): 80 A from 165 V until the next outage.
   (Earlier: 25.12 100/120 only; 29.12 daytime 50/80/100/120 with 185 V, then 80 A floor.)
 
 A change needs two fresh readings in a row that point to the same new value.
@@ -46,8 +47,14 @@ import urllib.request
 
 LOW_A, HIGH_A = 50, 120
 HOLD_A = None       # fixed value asked by Borys; None = automatic steps by phases
-RULE = "2026-12-29b"  # bump when the steps change: the new value is then sent at once
+RULE = "2026-12-30"  # bump when the steps change: the new value is then sent at once
 HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
+# One-off boost, 30.12 07:36, Borys: «если питание +- стабильно то повышен ампераж
+# зарядки… А то свет ненадолго дали». Until the grid next goes out (all phases < 50 V),
+# 80 A already from 165 V (his inverter's accept threshold) instead of 180 V.
+# After that outage the permanent steps apply again by themselves.
+BOOST_ID = "2026-12-30"
+BOOST_FROM_V = 165.0
 
 
 def step_for(min_v, now=None):
@@ -125,6 +132,11 @@ def decide(state, data, now):
 
     lowest = min(volts)
     target = step_for(lowest, now)
+    if BOOST_ID and st.get("boost_done") != BOOST_ID:
+        if max(volts) < 50.0:
+            st["boost_done"] = BOOST_ID
+        elif target == 50 and lowest >= BOOST_FROM_V:
+            target = 80
     if current == HIGH_A and lowest >= HIGH_KEEP_V:
         target = HIGH_A
     if st.get("rule") != RULE:
