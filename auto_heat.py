@@ -57,6 +57,10 @@ good when the tank reaches 40 °C (Borys, 07:05: «Доведи до 40 - 42 г�
 отключай»; the reading lags a few minutes, so it ends near 40–42), after 4 hours of heating, or if the
 battery falls to 30 % (his own floor from 22.12).
 
+BOILER_RUN names one heat: when it changes, the boiler state starts over and (with
+BOILER_FORCE) heats once more to 40 °C. 30.12 13:18: «Включи бойлер подогреть, пока
+солнце есть».
+
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
 State is kept in auto_heat_state.json and every decision in auto_heat_log.json
 (last 300); the workflow keeps both on branch "autoheat".
@@ -97,6 +101,7 @@ BOILER_SOC, BOILER_V = 75.0, 185.0
 BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
 BOILER_FORCE_SOC = 30.0  # forced heat stops for good at this battery level
 BOILER_FORCE_STOP_C = 40.0  # Borys 30.12 07:05 «Доведи до 40 - 42 градусов бойлер и отключай»
+BOILER_RUN = "2026-12-30 13:18"  # Borys «Включи бойлер подогреть, пока солнце есть»; a new value starts a new heat
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
@@ -283,6 +288,10 @@ def curve(rooms_doc, current):
 def boiler_once(st, hp, data_doc, changes, entry, now):
     """One-time boiler heat at SOC ≥ 75 % and all phases ≥ 185 V (two fresh readings)."""
     st["restore_hw"] = False
+    if st.get("boiler_run") != BOILER_RUN:
+        for k in ("boiler", "boiler_tick", "boiler_started", "boiler_heated", "boiler_done", "boiler_paused"):
+            st.pop(k, None)
+        st["boiler_run"] = BOILER_RUN
     status = st.get("boiler", "waiting")
     entry["boiler"] = status
     hw = hp.get("hot_water_on")
