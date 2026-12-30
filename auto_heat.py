@@ -53,7 +53,8 @@ conditions are back (not sooner than 15 minutes later) until the tank is heated.
 Boiler now: Borys, 30.12 06:51 «А включи бойлер пусть нагреет тепловой», and after
 the warning about the battery «Включи сейчас». While BOILER_FORCE is True the
 one-time heat starts at once, without the battery and phase limits; it stops for
-good when the tank reaches its setpoint, after 4 hours of heating, or if the
+good when the tank reaches 40 °C (Borys, 07:05: «Доведи до 40 - 42 градусов бойлер и
+отключай»; the reading lags a few minutes, so it ends near 40–42), after 4 hours of heating, or if the
 battery falls to 30 % (his own floor from 22.12).
 
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
@@ -95,6 +96,7 @@ BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % an
 BOILER_SOC, BOILER_V = 75.0, 185.0
 BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
 BOILER_FORCE_SOC = 30.0  # forced heat stops for good at this battery level
+BOILER_FORCE_STOP_C = 40.0  # Borys 30.12 07:05 «Доведи до 40 - 42 градусов бойлер и отключай»
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
@@ -299,7 +301,9 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
         if hw is True:
             st["boiler_heated"] = st.get("boiler_heated", 0) + max(0, now - st.get("boiler_tick", now))
         st["boiler_tick"] = int(now)
-        heated = isinstance(tank, (int, float)) and isinstance(target, (int, float)) and tank >= target - 2
+        stop_at = BOILER_FORCE_STOP_C if BOILER_FORCE else (
+            target - 2 if isinstance(target, (int, float)) else None)
+        heated = isinstance(tank, (int, float)) and stop_at is not None and tank >= stop_at
         if heated or st.get("boiler_heated", 0) >= BOILER_MAX:
             st.update(boiler="done", boiler_done=int(now))
             entry["event"] = entry.get("event") or ("boiler_heated" if heated else "boiler_timeout")
