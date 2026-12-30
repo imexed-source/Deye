@@ -50,6 +50,12 @@ or after 4 hours of heating, hot water OFF and it stays off ("done"). If the bat
 or a phase drops below the limit while heating, hot water OFF; it resumes when the
 conditions are back (not sooner than 15 minutes later) until the tank is heated.
 
+Boiler now: Borys, 30.12 06:51 «А включи бойлер пусть нагреет тепловой», and after
+the warning about the battery «Включи сейчас». While BOILER_FORCE is True the
+one-time heat starts at once, without the battery and phase limits; it stops for
+good when the tank reaches its setpoint, after 4 hours of heating, or if the
+battery falls to 30 % (his own floor from 22.12).
+
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
 State is kept in auto_heat_state.json and every decision in auto_heat_log.json
 (last 300); the workflow keeps both on branch "autoheat".
@@ -87,6 +93,8 @@ RETRY_AFTER = 15 * 60
 OFF_V, ON_V = 50.0, 185.0
 BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % and phases ≥ 185 V
 BOILER_SOC, BOILER_V = 75.0, 185.0
+BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
+BOILER_FORCE_SOC = 30.0  # forced heat stops for good at this battery level
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
@@ -280,6 +288,8 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
     volts = [p.get("v") for p in data_doc.get("grid_phases") or []]
     good_now = (isinstance(soc, (int, float)) and soc >= BOILER_SOC and len(volts) == 3
                 and all(isinstance(v, (int, float)) and v >= BOILER_V for v in volts))
+    if BOILER_FORCE:
+        good_now = isinstance(soc, (int, float)) and soc > BOILER_FORCE_SOC
     if data_doc.get("updated") != st.get("boiler_stamp"):
         st["boiler_stamp"] = data_doc.get("updated")
         st["boiler_ok"] = st.get("boiler_ok", 0) + 1 if good_now else 0
@@ -296,15 +306,15 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
             if hw is not False:
                 changes["hotwater"] = "off"
         elif not good_now:
-            st.update(boiler="waiting", boiler_paused=int(now))
+            st.update(boiler="done" if BOILER_FORCE else "waiting", boiler_paused=int(now))
             entry["event"] = entry.get("event") or "boiler_paused"
             if hw is not False:
                 changes["hotwater"] = "off"
         elif hw is False and now - st.get("boiler_started", 0) > 10 * 60:
             changes["hotwater"] = "on"   # the on command didn't stick; send it again
         return
-    if (status == "waiting" and st.get("boiler_ok", 0) >= 2 and good_now
-            and now - st.get("boiler_paused", 0) >= BOILER_RESUME):
+    if (status == "waiting" and good_now and (BOILER_FORCE or (
+            st.get("boiler_ok", 0) >= 2 and now - st.get("boiler_paused", 0) >= BOILER_RESUME))):
         st.update(boiler="heating", boiler_tick=int(now), boiler_started=int(now))
         entry["event"] = entry.get("event") or "boiler_on"
         if hw is not True:
