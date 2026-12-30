@@ -58,7 +58,7 @@ good when the tank reaches 40 °C (Borys, 07:05: «Доведи до 40 - 42 г�
 battery falls to 30 % (his own floor from 22.12).
 
 BOILER_RUN names one heat: when it changes, the boiler state starts over and (with
-BOILER_FORCE) heats once more to 40 °C. 30.12 13:18: «Включи бойлер подогреть, пока
+BOILER_FORCE) heats once more to BOILER_FORCE_STOP_C (52 °C, his «Догревай до 52-55»). 30.12 13:18: «Включи бойлер подогреть, пока
 солнце есть».
 
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
@@ -100,7 +100,7 @@ BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % an
 BOILER_SOC, BOILER_V = 75.0, 185.0
 BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
 BOILER_FORCE_SOC = 30.0  # forced heat stops for good at this battery level
-BOILER_FORCE_STOP_C = 40.0  # Borys 30.12 07:05 «Доведи до 40 - 42 градусов бойлер и отключай»
+BOILER_FORCE_STOP_C = 52.0  # Borys 30.12 13:19 «Догревай до 52-55» (setpoint 55; reading lags)
 BOILER_RUN = "2026-12-30 13:18"  # Borys «Включи бойлер подогреть, пока солнце есть»; a new value starts a new heat
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
