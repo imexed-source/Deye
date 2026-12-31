@@ -119,7 +119,10 @@ BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = False  # 29.12 «до моей команды»; lifted 31.12 06:36 «Можешь вернутся к автоматике»
 HEATING_RESUME = "2026-12-31 06:36"  # a new value turns heating back on once (curve target at once)
 OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
-HW_SOC, HW_LATEST = 90.0, (13, 30)  # after an outage hot water waits for 90 % or 13:30 Kyiv
+HW_SOC, HW_LATEST = 90.0, (13, 30)
+# 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
+# during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
+SUN_HEAT = {"date": "2026-12-31", "from": (9, 50), "target": 35.0, "soc_off": 70.0}  # after an outage hot water waits for 90 % or 13:30 Kyiv
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
@@ -354,6 +357,14 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
         changes["hotwater"] = "off"   # usual outage rule
 
 
+def kyiv_date(now):
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.fromtimestamp(now, ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%d")
+    except Exception:
+        return time.strftime("%Y-%m-%d", time.gmtime(now + 2 * 3600))
+
+
 def kyiv_hm(now):
     try:
         from zoneinfo import ZoneInfo
@@ -445,7 +456,21 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         # Always back on with the grid, even if heating was already switched off
         # by hand when the outage was detected (31.12 07:17).
         st["heating_off_by_auto"] = True
-        if hp.get("heating_on") is True:
+        soc_now = data_doc.get("soc")
+        sun = (SUN_HEAT and kyiv_date(now) == SUN_HEAT["date"] and kyiv_hm(now) >= SUN_HEAT["from"]
+               and st.get("sun_done") != SUN_HEAT["date"])
+        if sun and isinstance(soc_now, (int, float)) and soc_now <= SUN_HEAT["soc_off"]:
+            st["sun_done"] = SUN_HEAT["date"]
+            entry["event"] = entry.get("event") or "sun_heat_off_battery"
+            sun = False
+        if sun and isinstance(soc_now, (int, float)):
+            entry["sun_heat"] = True
+            if hp.get("heating_on") is not True:
+                changes["heating"] = "on"
+                entry["event"] = entry.get("event") or "sun_heat_on"
+            if current != SUN_HEAT["target"]:
+                changes["target"] = f"{SUN_HEAT['target']:g}"
+        elif hp.get("heating_on") is True:
             changes["heating"] = "off"
             entry["event"] = entry.get("event") or "heating_off_outage"
     elif st["mode"] == "outage":
