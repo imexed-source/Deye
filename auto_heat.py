@@ -442,9 +442,11 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         entry["event"] = entry.get("event") or "heating_resume"
     if st["mode"] == "outage" and OUTAGE_ALL_OFF and not HEATING_HOLD_OFF:
         entry["outage_all_off"] = True
+        # Always back on with the grid, even if heating was already switched off
+        # by hand when the outage was detected (31.12 07:17).
+        st["heating_off_by_auto"] = True
         if hp.get("heating_on") is True:
             changes["heating"] = "off"
-            st["heating_off_by_auto"] = True
             entry["event"] = entry.get("event") or "heating_off_outage"
     elif st["mode"] == "outage":
         sag = len(volts) == 3 and all(isinstance(v, (int, float)) and SAG_V <= v < ON_V for v in volts)
