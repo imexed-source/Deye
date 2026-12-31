@@ -124,7 +124,7 @@ HW_SOC, HW_LATEST = 90.0, (13, 30)
 # during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
 HEAT_35 = True  # 31.12 15:57 «Включи тепловой на 35 давай» + «Понемногу»: heating on at 35 °C in every mode until his next word;
                 # without the grid it goes off at battery ≤ 50 % (his 22.12 rule) and back on when the grid returns
-HEAT_35_SOC_OFF = 50.0
+HEAT_35_SOC_OFF = 80.0  # 31.12 16:05 «Давай держать до 80% тепловой и потом отключать»; then off until the grid is back
 SUN_HEAT = None  # 31.12 09:53 «Разожгу камин»: the 35 °C / 70 % heat is cancelled
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
@@ -465,7 +465,11 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         if HEAT_35:
             sun = False
             grid_up = len(volts) == 3 and all(isinstance(v, (int, float)) and v >= SAG_V for v in volts)
-            low = isinstance(soc_now, (int, float)) and soc_now <= HEAT_35_SOC_OFF and not grid_up
+            if grid_up:
+                st.pop("heat35_off", None)
+            elif isinstance(soc_now, (int, float)) and soc_now <= HEAT_35_SOC_OFF:
+                st["heat35_off"] = True
+            low = bool(st.get("heat35_off")) and not grid_up
             entry["heat_35"] = "off: battery" if low else "on"
             if low:
                 if hp.get("heating_on") is True:
