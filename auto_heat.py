@@ -61,6 +61,16 @@ BOILER_RUN names one heat: when it changes, the boiler state starts over and (wi
 BOILER_FORCE) heats once more to BOILER_FORCE_STOP_C (52 °C, his «Догревай до 52-55»). 30.12 13:18: «Включи бойлер подогреть, пока
 солнце есть».
 
+Back to automation, 31.12 06:36: «Я пелетный пока отключил. Можешь вернутся к
+автоматике», and 06:37: «И давай все выключим если свет отключат». So
+HEATING_HOLD_OFF is False again and heating goes back on with the curve at once
+(HEATING_RESUME). With OUTAGE_ALL_OFF an outage turns heating AND hot water off at
+once (no 33–37 °C outage targets, no battery cut-off needed). When the grid is back
+(all phases > 185 V twice) heating comes back on, target straight to the curve, and
+hot water comes back on once the battery is 90 % or more or it is 13:30 Kyiv time or
+later (Borys, 25.12: «бойлер точно нагреть необходимо успеть»). The one-time boiler
+heat (BOILER_ONCE) only runs until it is done; after that these usual rules apply.
+
 Only runs anything when heating is on in heat mode and the data is fresh (30 min).
 State is kept in auto_heat_state.json and every decision in auto_heat_log.json
 (last 300); the workflow keeps both on branch "autoheat".
@@ -68,6 +78,7 @@ AUTO_DRY_RUN=1: decide and log, send nothing, keep the state unchanged.
 """
 
 import base64
+import datetime
 import json
 import os
 import subprocess
@@ -105,7 +116,10 @@ BOILER_RUN = "2026-12-31 06:06"  # Borys «И бойлер подогрей» (w
 BOILER_FORCE_GRID = True  # this heat runs only while the grid is up; an outage ends it
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
-HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
+HEATING_HOLD_OFF = False  # 29.12 «до моей команды»; lifted 31.12 06:36 «Можешь вернутся к автоматике»
+HEATING_RESUME = "2026-12-31 06:36"  # a new value turns heating back on once (curve target at once)
+OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
+HW_SOC, HW_LATEST = 90.0, (13, 30)  # after an outage hot water waits for 90 % or 13:30 Kyiv
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
@@ -340,6 +354,15 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
         changes["hotwater"] = "off"   # usual outage rule
 
 
+def kyiv_hm(now):
+    try:
+        from zoneinfo import ZoneInfo
+        t = datetime.datetime.fromtimestamp(now, ZoneInfo("Europe/Kyiv"))
+    except Exception:
+        t = datetime.datetime.utcfromtimestamp(now + 2 * 3600)
+    return t.hour, t.minute
+
+
 def hold_heating_off(st, hp, changes, entry):
     """Keep heating off until Borys says otherwise; never mark it for restore."""
     entry["hold_off"] = True
@@ -371,7 +394,7 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
                   restore_hw=False, restore_heating=False, heating_off_by_auto=False, last_target=0)
         switched = "outage_start"
     elif st["mode"] == "outage" and st.get("streak_cls") == "on" and st.get("streak", 0) >= 2:
-        st.update(mode="normal", restore_hw=bool(st.get("hw_before")),
+        st.update(mode="normal", restore_hw=bool(st.get("hw_before")) or OUTAGE_ALL_OFF,
                   restore_heating=bool(st.get("heating_off_by_auto")), heating_off_by_auto=False,
                   last_target=0)
         st.pop("outage_since", None)
@@ -392,21 +415,38 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
     changes = {}
 
     # 3. Hot water: off during an outage, back on after it only if it was on before.
-    if BOILER_ONCE:
+    boiler_active = BOILER_ONCE and not (st.get("boiler_run") == BOILER_RUN and st.get("boiler") == "done")
+    if boiler_active:
         boiler_once(st, hp, data_doc, changes, entry, now)
     elif st["mode"] == "outage" and hp.get("hot_water_on") is True:
         changes["hotwater"] = "off"
-    if not BOILER_ONCE and st["mode"] == "normal" and st.get("restore_hw"):
-        if hp.get("hot_water_on") is not True:
+    if not boiler_active and st["mode"] == "normal" and st.get("restore_hw"):
+        soc_now = data_doc.get("soc")
+        if hp.get("hot_water_on") is True:
+            st["restore_hw"] = False
+        elif (isinstance(soc_now, (int, float)) and soc_now >= HW_SOC) or kyiv_hm(now) >= HW_LATEST:
             changes["hotwater"] = "on"
         else:
-            st["restore_hw"] = False
+            entry["hw_wait"] = "ГВС ждёт 90% батарей или 13:30"
 
     # 4. Heating.
     heating_ok = hp.get("heating_on") is True and hp.get("mode") == "heat"
     soc = data_doc.get("soc")
     entry["soc"] = soc
-    if st["mode"] == "outage":
+    if not HEATING_HOLD_OFF and st.get("resume") != HEATING_RESUME:
+        st["resume"] = HEATING_RESUME
+        if st["mode"] == "outage":
+            st["heating_off_by_auto"] = True   # comes back on with the grid
+        else:
+            st.update(restore_heating=True, last_target=0, jump=True)
+        entry["event"] = entry.get("event") or "heating_resume"
+    if st["mode"] == "outage" and OUTAGE_ALL_OFF and not HEATING_HOLD_OFF:
+        entry["outage_all_off"] = True
+        if hp.get("heating_on") is True:
+            changes["heating"] = "off"
+            st["heating_off_by_auto"] = True
+            entry["event"] = entry.get("event") or "heating_off_outage"
+    elif st["mode"] == "outage":
         sag = len(volts) == 3 and all(isinstance(v, (int, float)) and SAG_V <= v < ON_V for v in volts)
         if sag:
             st.setdefault("sag_since", int(now))
@@ -450,7 +490,8 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
             want, info = curve(rooms_doc, current)
             entry.update(info)
             if want is not None:
-                new = want if switched else float(current) + max(-1.0, min(1.0, want - current))
+                jump = st.pop("jump", False)
+                new = want if (switched or jump) else float(current) + max(-1.0, min(1.0, want - current))
                 st["last_target"] = int(now)
                 if new != current:
                     changes["target"] = f"{new:g}"
