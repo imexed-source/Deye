@@ -116,13 +116,13 @@ BOILER_RUN = "2026-12-31 11:58"  # «Давай бойлер подогреем 
 BOILER_FORCE_GRID = False  # this heat runs without the grid (from battery and sun)
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
-HEATING_HOLD_OFF = False  # 29.12 «до моей команды»; lifted 31.12 06:36 «Можешь вернутся к автоматике»
+HEATING_HOLD_OFF = True  # 31.12 16:27 «Выключи пока тепловой. Пусть фазы немного раздуплятся»: off until his word (then False + new HEATING_RESUME)
 HEATING_RESUME = "2026-12-31 06:36"  # a new value turns heating back on once (curve target at once)
 OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
 HW_SOC, HW_LATEST = 90.0, (13, 30)
 # 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
 # during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
-HEAT_35 = True  # 31.12 15:57 «Включи тепловой на 35 давай» + «Понемногу»: heating on at 35 °C in every mode until his next word;
+HEAT_35 = False  # 35 °C hold (31.12 15:57) paused by the 16:27 hold-off
                 # without the grid it goes off at battery ≤ 50 % (his 22.12 rule) and back on when the grid returns
 HEAT_35_SOC_OFF = 80.0  # 31.12 16:05 «Давай держать до 80% тепловой и потом отключать»; then off until the grid is back
 SUN_HEAT = None  # 31.12 09:53 «Разожгу камин»: the 35 °C / 70 % heat is cancelled
