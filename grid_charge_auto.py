@@ -13,6 +13,7 @@ lowest of the three grid phases (data.json grid_phases):
   while at 120 A it stays 120 A until the lowest phase falls below 185 V
   (then it goes to 80 A or 50 A by the same steps). A power cut counts as below 180 V.
   One-off on 30.12 (BOOST_ID): 80 A from 165 V until the next outage.
+  One-off on 31.12 (HOLD120_ID): 120 A while there is grid, until the next outage.
   (Earlier: 25.12 100/120 only; 29.12 daytime 50/80/100/120 with 185 V, then 80 A floor.)
 
 A change needs two fresh readings in a row that point to the same new value.
@@ -47,7 +48,7 @@ import urllib.request
 
 LOW_A, HIGH_A = 50, 120
 HOLD_A = None       # fixed value asked by Borys; None = automatic steps by phases
-RULE = "2026-12-30"  # bump when the steps change: the new value is then sent at once
+RULE = "2026-12-31"  # bump when the steps change: the new value is then sent at once
 HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
 # One-off boost, 30.12 07:36, Borys: «если питание +- стабильно то повышен ампераж
 # зарядки… А то свет ненадолго дали». Until the grid next goes out (all phases < 50 V),
@@ -55,6 +56,9 @@ HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
 # After that outage the permanent steps apply again by themselves.
 BOOST_ID = "2026-12-30"
 BOOST_FROM_V = 165.0
+# One-off hold, 31.12 06:05, Borys: «Ставь заряд на 120 пока свет есть». 120 A while
+# there is grid (any phase ≥ 50 V); after the next outage the permanent steps apply again.
+HOLD120_ID = "2026-12-31"
 
 
 def step_for(min_v, now=None):
@@ -132,6 +136,19 @@ def decide(state, data, now):
 
     lowest = min(volts)
     target = step_for(lowest, now)
+    if HOLD120_ID and st.get("hold120_done") != HOLD120_ID:
+        if max(volts) < 50.0:
+            st["hold120_done"] = HOLD120_ID
+        else:
+            st["rule"] = RULE
+            st["streak"] = 0
+            st.pop("pending", None)
+            if current == HIGH_A:
+                return st, None, f"{HIGH_A} A held while grid is on"
+            failed_at = st.get("failed_at")
+            if failed_at and st.get("failed_value") == HIGH_A and now - failed_at < RETRY_AFTER:
+                return st, None, f"waiting to retry {HIGH_A} A"
+            return st, HIGH_A, f"{current} A → {HIGH_A} A (held while grid is on)"
     if BOOST_ID and st.get("boost_done") != BOOST_ID:
         if max(volts) < 50.0:
             st["boost_done"] = BOOST_ID
