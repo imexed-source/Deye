@@ -122,7 +122,7 @@ OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим е�
 HW_SOC, HW_LATEST = 90.0, (13, 30)
 # 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
 # during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
-SUN_HEAT = {"date": "2026-12-31", "from": (9, 50), "target": 35.0, "soc_off": 70.0}  # after an outage hot water waits for 90 % or 13:30 Kyiv
+SUN_HEAT = None  # 31.12 09:53 «Разожгу камин»: the 35 °C / 70 % heat is cancelled
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
