@@ -100,8 +100,9 @@ BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % an
 BOILER_SOC, BOILER_V = 75.0, 185.0
 BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
 BOILER_FORCE_SOC = 30.0  # forced heat stops for good at this battery level
-BOILER_FORCE_STOP_C = 0.0  # Borys 30.12 13:40 «Отключай через 10 мин»: stop the heat now
-BOILER_RUN = "2026-12-30 13:18"  # Borys «Включи бойлер подогреть, пока солнце есть»; a new value starts a new heat
+BOILER_FORCE_STOP_C = 52.0  # 31.12 06:06 «И бойлер подогрей» (no temperature given; his 52–55 from 30.12)
+BOILER_RUN = "2026-12-31 06:06"  # Borys «И бойлер подогрей» (with «заряд на 120 пока свет есть»); a new value starts a new heat
+BOILER_FORCE_GRID = True  # this heat runs only while the grid is up; an outage ends it
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = True  # Borys 29.12: heating off until his command; False only on his word
@@ -301,6 +302,9 @@ def boiler_once(st, hp, data_doc, changes, entry, now):
                 and all(isinstance(v, (int, float)) and v >= BOILER_V for v in volts))
     if BOILER_FORCE:
         good_now = isinstance(soc, (int, float)) and soc > BOILER_FORCE_SOC
+        if BOILER_FORCE_GRID and not (len(volts) == 3 and all(
+                isinstance(v, (int, float)) and v >= OFF_V for v in volts)):
+            good_now = False
     if data_doc.get("updated") != st.get("boiler_stamp"):
         st["boiler_stamp"] = data_doc.get("updated")
         st["boiler_ok"] = st.get("boiler_ok", 0) + 1 if good_now else 0
