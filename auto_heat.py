@@ -122,6 +122,9 @@ OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим е�
 HW_SOC, HW_LATEST = 90.0, (13, 30)
 # 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
 # during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
+HEAT_35 = True  # 31.12 15:57 «Включи тепловой на 35 давай» + «Понемногу»: heating on at 35 °C in every mode until his next word;
+                # without the grid it goes off at battery ≤ 50 % (his 22.12 rule) and back on when the grid returns
+HEAT_35_SOC_OFF = 50.0
 SUN_HEAT = None  # 31.12 09:53 «Разожгу камин»: the 35 °C / 70 % heat is cancelled
 STATE, LOG = "auto_heat_state.json", "auto_heat_log.json"
 DRY = os.environ.get("AUTO_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
@@ -459,11 +462,28 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         soc_now = data_doc.get("soc")
         sun = (SUN_HEAT and kyiv_date(now) == SUN_HEAT["date"] and kyiv_hm(now) >= SUN_HEAT["from"]
                and st.get("sun_done") != SUN_HEAT["date"])
+        if HEAT_35:
+            sun = False
+            grid_up = len(volts) == 3 and all(isinstance(v, (int, float)) and v >= SAG_V for v in volts)
+            low = isinstance(soc_now, (int, float)) and soc_now <= HEAT_35_SOC_OFF and not grid_up
+            entry["heat_35"] = "off: battery" if low else "on"
+            if low:
+                if hp.get("heating_on") is True:
+                    changes["heating"] = "off"
+                    entry["event"] = entry.get("event") or "heat35_off_battery"
+            else:
+                if hp.get("heating_on") is not True:
+                    changes["heating"] = "on"
+                    entry["event"] = entry.get("event") or "heat35_on"
+                if current != 35.0:
+                    changes["target"] = "35"
         if sun and isinstance(soc_now, (int, float)) and soc_now <= SUN_HEAT["soc_off"]:
             st["sun_done"] = SUN_HEAT["date"]
             entry["event"] = entry.get("event") or "sun_heat_off_battery"
             sun = False
-        if sun and isinstance(soc_now, (int, float)):
+        if HEAT_35:
+            pass
+        elif sun and isinstance(soc_now, (int, float)):
             entry["sun_heat"] = True
             if hp.get("heating_on") is not True:
                 changes["heating"] = "on"
@@ -515,6 +535,10 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
             entry["note"] = f"комнаты устарели ({rooms_age / 60:.0f} мин), уставку не трогаю"
         elif now - st.get("last_target", 0) >= CURVE_EVERY:
             want, info = curve(rooms_doc, current)
+            if HEAT_35 and want is not None:
+                want = 35.0
+                info["want"] = want
+                info["heat_35"] = True
             entry.update(info)
             if want is not None:
                 jump = st.pop("jump", False)
