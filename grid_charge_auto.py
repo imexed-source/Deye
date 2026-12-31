@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 
 LOW_A, HIGH_A = 50, 120
-HOLD_A = None       # fixed value asked by Borys; None = automatic steps by phases
+HOLD_A = 50         # 31.12 15:57 «И понизь до 50 ампер зарядку»: held until his word; None = automatic steps by phases
 RULE = "2026-12-31"  # bump when the steps change: the new value is then sent at once
 HIGH_KEEP_V = 185.0  # at 120 A, stay until the lowest phase is below this
 # One-off boost, 30.12 07:36, Borys: «если питание +- стабильно то повышен ампераж
