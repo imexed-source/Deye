@@ -116,8 +116,11 @@ BOILER_RUN = "2026-12-31 11:58"  # «Давай бойлер подогреем 
 BOILER_FORCE_GRID = False  # this heat runs without the grid (from battery and sun)
 BOILER_MAX = 4 * 3600   # stop the one-time heat after this much heating
 BOILER_RESUME = 15 * 60  # pause after an interrupted heat
-HEATING_HOLD_OFF = True  # 31.12 16:27 «Выключи пока тепловой. Пусть фазы немного раздуплятся»: off until his word (then False + new HEATING_RESUME)
-HEATING_RESUME = "2026-12-31 06:36"  # a new value turns heating back on once (curve target at once)
+HEATING_HOLD_OFF = False  # lifted 01.01 00:31 «Когда выровняются фазы, то запускай тепловой насос на подогрев бойлера и отопление»; was: 31.12 16:27 «Выключи пока тепловой. Пусть фазы немного раздуплятся»: off until his word (then False + new HEATING_RESUME)
+HEATING_RESUME = "2027-01-01 00:31"  # a new value turns heating back on once (curve target at once); with the
+                                     # grid sagging it waits for all phases > 185 V twice, and hot water then comes on at once
+OUTAGE_KEEP_SOC = 80.0  # 31.12 16:05 «как свет отключат… держать до 80% тепловой и потом отключать»: in a real outage
+                        # (all phases < 50 V) heating that is running stays on until the battery is 80 %, then off until the grid
 OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
 HW_SOC, HW_LATEST = 90.0, (13, 30)
 # 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
@@ -413,6 +416,7 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
                   last_target=0)
         st.pop("outage_since", None)
         st.pop("sag_since", None)
+        st.pop("keep_off", None)
         switched = "outage_end"
     if switched:
         entry["event"] = switched
@@ -438,7 +442,9 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
         soc_now = data_doc.get("soc")
         if hp.get("hot_water_on") is True:
             st["restore_hw"] = False
-        elif (isinstance(soc_now, (int, float)) and soc_now >= HW_SOC) or kyiv_hm(now) >= HW_LATEST:
+            st.pop("hw_now", None)
+        elif (st.get("hw_now") or (isinstance(soc_now, (int, float)) and soc_now >= HW_SOC)
+              or kyiv_hm(now) >= HW_LATEST):
             changes["hotwater"] = "on"
         else:
             entry["hw_wait"] = "ГВС ждёт 90% батарей или 13:30"
@@ -453,6 +459,7 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
             st["heating_off_by_auto"] = True   # comes back on with the grid
         else:
             st.update(restore_heating=True, last_target=0, jump=True)
+        st["hw_now"] = True
         entry["event"] = entry.get("event") or "heating_resume"
     if st["mode"] == "outage" and OUTAGE_ALL_OFF and not HEATING_HOLD_OFF:
         entry["outage_all_off"] = True
@@ -485,7 +492,15 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
             st["sun_done"] = SUN_HEAT["date"]
             entry["event"] = entry.get("event") or "sun_heat_off_battery"
             sun = False
-        if HEAT_35:
+        keep = False
+        if not HEAT_35 and OUTAGE_KEEP_SOC is not None:
+            real_out = len(volts) == 3 and all(isinstance(v, (int, float)) and v < OFF_V for v in volts)
+            if not real_out or (isinstance(soc_now, (int, float)) and soc_now <= OUTAGE_KEEP_SOC):
+                st["keep_off"] = True
+            keep = hp.get("heating_on") is True and real_out and not st.get("keep_off")
+            if keep:
+                entry["keep_till"] = OUTAGE_KEEP_SOC
+        if HEAT_35 or keep:
             pass
         elif sun and isinstance(soc_now, (int, float)):
             entry["sun_heat"] = True
