@@ -107,7 +107,7 @@ WATCHED = ("гостиная", "кухня", "детская", "спальня",
 SOC_OFF = 50.0
 RETRY_AFTER = 15 * 60
 OFF_V, ON_V = 50.0, 179.9  # grid "back" at all phases ≥ 180 V twice; 01.01 03:26 «Верни 180 минимум» (was 185, then 170)
-BOILER_ONCE = True  # Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % and phases ≥ 185 V
+BOILER_ONCE = False  # one-off heats over (01.01); was: Borys 29.12 22:28: heat the boiler once at SOC ≥ 75 % and phases ≥ 185 V
 BOILER_SOC, BOILER_V = 75.0, 185.0
 BOILER_FORCE = True      # Borys 30.12 06:51 «Включи сейчас»: heat the boiler now
 BOILER_FORCE_SOC = 50.0  # this heat stops for good at this battery level
@@ -122,7 +122,11 @@ HEATING_RESUME = "2027-01-01 00:31"  # a new value turns heating back on once (c
 OUTAGE_KEEP_SOC = 70.0  # 01.01 03:20 «Отопление до 70% поставь» (was 80);  # 31.12 16:05 «как свет отключат… держать до 80% тепловой и потом отключать»: in a real outage
                         # (all phases < 50 V) heating that is running stays on until the battery is 80 %, then off until the grid
 OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
-HW_SOC, HW_LATEST = 90.0, (13, 30)
+HW_SOC, HW_LATEST = 90.0, (13, 30)  # old rule, replaced by HW_RULE
+# 01.01 08:29 «Бойлер греется если батареи не меньше 50% и фазы минимум 185»: hot water ON while the battery is
+# 50 % or more and all three phases are 185 V or more, OFF otherwise (incl. outages). Changes only after two
+# fresh readings in a row agree, so a short dip doesn't switch the compressor on and off.
+HW_RULE = {"soc": 50.0, "v": 185.0}
 # 31.12 09:52 «Или давай включим на 35 сейчас до отсечки» (after «Подожди до 11»; my offer: 35 °C, off at 70 %):
 # during this outage heating on at 35 °C now; at battery ≤ 70 % off for the rest of it.
 HEAT_35 = False  # 35 °C hold (31.12 15:57) paused by the 16:27 hold-off
@@ -433,12 +437,32 @@ def tick(state, rooms_doc, data_doc, now, schedule=fetch_schedule):
     changes = {}
 
     # 3. Hot water: off during an outage, back on after it only if it was on before.
+    if HW_RULE:
+        st["restore_hw"] = False
+        st.pop("hw_now", None)
+        soc_hw = data_doc.get("soc")
+        hw_ok = (isinstance(soc_hw, (int, float)) and soc_hw >= HW_RULE["soc"] and len(volts) == 3
+                 and all(isinstance(v, (int, float)) and v >= HW_RULE["v"] for v in volts))
+        if stamp != st.get("hw_stamp"):
+            st["hw_stamp"] = stamp
+            st["hw_streak"] = st.get("hw_streak", 0) + 1 if st.get("hw_last") == hw_ok else 1
+            st["hw_last"] = hw_ok
+        entry["hw_rule"] = hw_ok
+        if st.get("hw_streak", 0) >= 2 and st.get("hw_last") == hw_ok:
+            if hw_ok and hp.get("hot_water_on") is False:
+                changes["hotwater"] = "on"
+                entry["event"] = entry.get("event") or "hw_rule_on"
+            elif not hw_ok and hp.get("hot_water_on") is True:
+                changes["hotwater"] = "off"
+                entry["event"] = entry.get("event") or "hw_rule_off"
     boiler_active = BOILER_ONCE and not (st.get("boiler_run") == BOILER_RUN and st.get("boiler") == "done")
-    if boiler_active:
+    if HW_RULE:
+        pass
+    elif boiler_active:
         boiler_once(st, hp, data_doc, changes, entry, now)
     elif st["mode"] == "outage" and hp.get("hot_water_on") is True:
         changes["hotwater"] = "off"
-    if not boiler_active and st["mode"] == "normal" and st.get("restore_hw"):
+    if not HW_RULE and not boiler_active and st["mode"] == "normal" and st.get("restore_hw"):
         soc_now = data_doc.get("soc")
         if hp.get("hot_water_on") is True:
             st["restore_hw"] = False
