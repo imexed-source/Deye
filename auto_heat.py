@@ -119,7 +119,7 @@ BOILER_RESUME = 15 * 60  # pause after an interrupted heat
 HEATING_HOLD_OFF = False  # lifted 01.01 00:31 «Когда выровняются фазы, то запускай тепловой насос на подогрев бойлера и отопление»; was: 31.12 16:27 «Выключи пока тепловой. Пусть фазы немного раздуплятся»: off until his word (then False + new HEATING_RESUME)
 HEATING_RESUME = "2027-01-01 00:31"  # a new value turns heating back on once (curve target at once); with the
                                      # grid sagging it waits for all phases > 185 V twice, and hot water then comes on at once
-OUTAGE_KEEP_SOC = 70.0  # 01.01 03:20 «Отопление до 70% поставь» (was 80);  # 31.12 16:05 «как свет отключат… держать до 80% тепловой и потом отключать»: in a real outage
+OUTAGE_KEEP_SOC = 50.0  # 01.01 08:42 «давай порог до 50% батарей опустим» (was 70); 01.01 03:20 «Отопление до 70% поставь» (was 80);  # 31.12 16:05 «как свет отключат… держать до 80% тепловой и потом отключать»: in a real outage
                         # (all phases < 50 V) heating that is running stays on until the battery is 80 %, then off until the grid
 OUTAGE_ALL_OFF = True  # 31.12 06:37 «И давай все выключим если свет отключат»
 HW_SOC, HW_LATEST = 90.0, (13, 30)  # old rule, replaced by HW_RULE
